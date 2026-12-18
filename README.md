@@ -1,6 +1,6 @@
 # Personal WhatsApp Dashboard (Heroku + Postgres)
 
-[![Deploy to Heroku](https://www.herokucdn.com/deploy/button.svg)](https://dashboard.heroku.com/new?template=https://github.com/YOUR_USERNAME/YOUR_REPO)
+[![Deploy to Heroku](https://www.herokucdn.com/deploy/button.svg)](https://dashboard.heroku.com/new?template=https://github.com/mrjahidcoder/whatsapp-ai-agent-heroku)
 
 > Replace `YOUR_USERNAME/YOUR_REPO` in the button link above with your actual GitHub username and repository name (works for both **public** and **private** repos when your Heroku account is linked to GitHub).
 
