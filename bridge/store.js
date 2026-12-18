@@ -1140,6 +1140,7 @@ export class ChatStore {
     if (srcChat) {
       if (!dstChat.name && srcChat.name) dstChat.name = srcChat.name;
       if (!dstChat.altJid && isLidJid(sourceJid)) dstChat.altJid = sourceJid;
+      if (srcChat.aiMode === 'ai' || dstChat.aiMode === 'ai') dstChat.aiMode = 'ai';
       dstChat.unreadCount = Math.max(dstChat.unreadCount || 0, srcChat.unreadCount || 0);
       if ((srcChat.lastTimestamp || 0) >= (dstChat.lastTimestamp || 0)) {
         dstChat.lastTimestamp = srcChat.lastTimestamp;
@@ -1597,7 +1598,14 @@ export class ChatStore {
 
   getChatAiMode(rawJid) {
     const jid = this.resolveJid(rawJid);
-    return this.chats.get(jid)?.aiMode === 'ai' ? 'ai' : 'human';
+    const direct = this.chats.get(jid);
+    if (direct && direct.aiMode === 'ai') return 'ai';
+    if (isLidJid(jid)) {
+      for (const ch of this.chats.values()) {
+        if (ch.altJid === jid && ch.aiMode === 'ai') return 'ai';
+      }
+    }
+    return 'human';
   }
 
   markChatRead(rawJid) {

@@ -129,10 +129,7 @@
         <button type="button" class="icon-btn" id="new-chat-btn" title="New chat">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
-        <button type="button" class="icon-btn sparkle-btn" id="open-gen-btn" title="Generate Image (API)">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 17l.9 2.1L22 20l-2.1.9L19 23l-.9-2.1L16 20l2.1-.9L19 17z"/></svg>
-        </button>
-        <button type="button" class="icon-btn" id="ai-settings-btn" title="AI &amp; Image Settings">
+        <button type="button" class="icon-btn" id="ai-settings-btn" title="AI Settings">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
         <button type="button" class="icon-btn" id="refresh-chats-btn" title="Refresh chats">
@@ -195,6 +192,11 @@
 
       <div id="messages-wrap" class="messages-wrap"></div>
 
+      <div id="ai-status-banner" class="ai-status-banner hidden" role="status">
+        <span id="ai-banner-text"></span>
+        <button type="button" class="link-btn" id="ai-banner-action"></button>
+      </div>
+
       <div class="composer-wrap">
         <div id="attach-bar" class="attach-bar hidden">
           <div class="attach-bar-left">
@@ -226,9 +228,6 @@
           <input type="file" id="file-input" class="hidden">
           <button type="button" class="attach-btn" id="attach-btn" title="Attach photo or file (max 25 MB)">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-          </button>
-          <button type="button" class="attach-btn sparkle-btn" id="composer-gen-btn" title="Generate image with AI API">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 17l.9 2.1L22 20l-2.1.9L19 23l-.9-2.1L16 20l2.1-.9L19 17z"/></svg>
           </button>
           <textarea id="composer-input" class="composer-input" rows="1" maxlength="4096" placeholder="Type a message (Enter to send, Shift+Enter for new line)"></textarea>
           <button type="submit" class="send-btn" id="send-btn" title="Send message" disabled>
@@ -284,11 +283,11 @@
   </div>
 </div>
 
-<!-- AI & Image Settings Modal -->
+<!-- AI Settings Modal -->
 <div id="ai-settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ai-settings-title">
   <div class="modal-card wide">
     <div class="modal-header">
-      <h3 id="ai-settings-title">AI &amp; Image Settings</h3>
+      <h3 id="ai-settings-title">AI Settings</h3>
       <button type="button" class="icon-btn" data-close-modal="ai-settings-modal">&times;</button>
     </div>
     <form id="ai-settings-form" autocomplete="off">
@@ -308,7 +307,7 @@
             <input type="password" class="text-input" id="ai-gemini-key" placeholder="AIza... (leave blank to keep saved)">
             <button type="button" class="btn btn-secondary" id="ai-gemini-clear-btn">Clear</button>
           </div>
-          <div class="hint">Stored server-side only (never exposed back to the browser). Also reused automatically for Google Gemini image generation below if left blank.</div>
+          <div class="hint">Stored server-side only (PostgreSQL on Heroku, never exposed back to the browser). Auto-reply only answers incoming messages sent by the other person.</div>
         </div>
         <div class="form-row-2 field-block">
           <div>
@@ -354,31 +353,20 @@
             <input type="number" class="text-input" id="ai-cooldown" min="1" max="60" value="2">
           </div>
         </div>
+        <div class="field-block">
+          <label class="field-label" for="ai-test-prompt">Test API Key &amp; Model</label>
+          <div class="key-row">
+            <input type="text" class="text-input" id="ai-test-prompt" value="Hi" maxlength="500" placeholder="Short test prompt (e.g. Hi)">
+            <button type="button" class="btn btn-secondary" id="ai-test-btn">Test API</button>
+          </div>
+          <div id="ai-test-result" class="alert hidden" style="margin-top:8px;margin-bottom:0;"></div>
+        </div>
       </div>
 
       <div class="settings-section">
-        <h4>Official Image Generator</h4>
-        <div class="form-row-2">
-          <div>
-            <label class="field-label" for="img-provider">Provider</label>
-            <select class="select-input" id="img-provider">
-              <option value="gemini">Google Gemini / Imagen</option>
-              <option value="openai">OpenAI Images</option>
-              <option value="replicate">Replicate (Flux)</option>
-            </select>
-          </div>
-          <div>
-            <label class="field-label" for="img-model">Image Model</label>
-            <input type="text" class="text-input" id="img-model" placeholder="gemini-2.5-flash-image">
-          </div>
-        </div>
-        <div class="field-block">
-          <label class="field-label" for="img-api-key">Image Provider API Key <span id="img-key-status" class="key-status"></span></label>
-          <div class="key-row">
-            <input type="password" class="text-input" id="img-api-key" placeholder="API key (leave blank to keep saved)">
-            <button type="button" class="btn btn-secondary" id="img-key-clear-btn">Clear</button>
-          </div>
-          <div id="img-key-hint" class="hint">Uses your own official API key. Images are saved verbatim from the provider.</div>
+        <h4>Recent AI Activity</h4>
+        <div id="ai-activity-list" class="ai-activity-list">
+          <div class="hint">No AI auto-reply activity yet.</div>
         </div>
       </div>
 
@@ -387,61 +375,6 @@
         <button type="submit" class="btn btn-primary" id="ai-settings-save-btn">Save Settings</button>
       </div>
     </form>
-  </div>
-</div>
-
-<!-- Generate Image Modal -->
-<div id="gen-image-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gen-image-title">
-  <div class="modal-card wide">
-    <div class="modal-header">
-      <h3 id="gen-image-title">Generate Image</h3>
-      <button type="button" class="icon-btn" data-close-modal="gen-image-modal">&times;</button>
-    </div>
-
-    <div class="gen-provider-bar">
-      <span id="gen-provider-label">Provider: —</span>
-      <button type="button" class="link-btn" id="gen-open-settings-btn">Configure API key</button>
-    </div>
-
-    <div id="gen-missing-key" class="alert alert-warn hidden">
-      No image API key is configured yet. Click <strong>Configure API key</strong> to add a Google Gemini, OpenAI, or Replicate key.
-    </div>
-    <div id="gen-error" class="alert alert-error hidden"></div>
-
-    <form id="gen-image-form">
-      <label class="field-label" for="gen-prompt">Prompt</label>
-      <textarea class="textarea-input" id="gen-prompt" rows="3" maxlength="2000" required placeholder="Describe the image you want to create (e.g. minimalist studio product photo on a clean soft white surface)..."></textarea>
-      <div class="gen-controls">
-        <div class="aspect-col">
-          <label class="field-label" for="gen-aspect">Aspect Ratio</label>
-          <select class="select-input" id="gen-aspect">
-            <option value="1:1">1:1 Square</option>
-            <option value="4:5">4:5 Portrait</option>
-            <option value="3:4">3:4 Portrait</option>
-            <option value="4:3">4:3 Landscape</option>
-            <option value="16:9">16:9 Wide</option>
-            <option value="9:16">9:16 Story</option>
-          </select>
-        </div>
-        <button type="submit" class="btn btn-primary" id="gen-submit-btn" style="flex:1;height:42px;">Generate</button>
-      </div>
-    </form>
-
-    <div id="gen-loading" class="gen-loading hidden">
-      <div class="spinner"></div>
-      <span>Generating image...</span>
-    </div>
-
-    <div id="gen-preview-wrap" class="gen-preview-wrap hidden">
-      <img id="gen-preview-img" class="gen-preview-img" src="" alt="Generated preview">
-      <div id="gen-preview-meta" class="gen-preview-meta"></div>
-      <input type="text" class="text-input" id="gen-caption" maxlength="4096" placeholder="Optional caption when sending to chat...">
-      <div class="gen-preview-actions">
-        <a id="gen-download-btn" class="btn btn-secondary" href="#" download>Download</a>
-        <button type="button" class="btn btn-secondary" id="gen-regen-btn">Regenerate</button>
-        <button type="button" class="btn btn-primary" id="gen-send-btn">Send to Active Chat</button>
-      </div>
-    </div>
   </div>
 </div>
 

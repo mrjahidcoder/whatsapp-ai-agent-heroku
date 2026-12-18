@@ -28,9 +28,6 @@
     activeTab: 'qr',
     aiSettings: null,
     clearGeminiKey: false,
-    clearImgKey: false,
-    lastGenerated: null,
-    generating: false,
   };
 
   var AVATAR_COLORS = ['#00a884', '#2b8a9e', '#6c7ae0', '#9c6ade', '#d97757', '#c0567a', '#3d9970', '#4f86c6', '#b8863b'];
@@ -43,12 +40,6 @@
     'gemma-4-26b-a4b-it',
     'gemma-4-31b-it',
   ];
-
-  var DEFAULT_IMAGE_MODELS = {
-    gemini: 'gemini-2.5-flash-image',
-    openai: 'gpt-image-1',
-    replicate: 'black-forest-labs/flux-schnell',
-  };
 
   function $(id) { return document.getElementById(id); }
 
@@ -334,13 +325,17 @@
     var wrap = $('chat-mode-toggle');
     var eligible = chat && !chat.isGroup && !chat.isBot && chat.jid !== '13135550002@s.whatsapp.net';
     wrap.classList.toggle('hidden', !eligible);
-    if (!eligible) return;
+    if (!eligible) {
+      updateAiStatusBanner(null);
+      return;
+    }
     var mode = chat.aiMode === 'ai' ? 'ai' : 'human';
     wrap.querySelectorAll('.mode-btn').forEach(function (b) {
       var m = b.getAttribute('data-mode');
       b.classList.toggle('active', m === mode);
       b.classList.toggle('ai-on', m === 'ai' && mode === 'ai');
     });
+    updateAiStatusBanner(chat);
   }
 
   function renderChats() {
@@ -649,6 +644,7 @@
         return;
       }
       var data = res.data;
+      var prevRev = state.revision;
       var wasConnected = state.connected;
       state.connected = Boolean(data.connected);
       state.revision = data.revision || state.revision;
@@ -659,6 +655,7 @@
         loadChats(force);
         if (state.activeJid) loadMessages(state.activeJid, force, force);
         if (force && !state.aiSettings) loadAiSettings();
+        else if (state.revision !== prevRev && state.activeChat && state.activeChat.aiMode === 'ai') loadAiSettings();
         schedulePoll(state.activeChat && state.activeChat.isBot ? 1500 : 3000);
       } else {
         showOnlyView('setup-view');
@@ -680,9 +677,89 @@
     return apiFetch('ai/settings').then(function (res) {
       if (res.ok && res.data) {
         state.aiSettings = res.data;
-        updateGenModalMeta();
+        updateAiStatusBanner();
       }
     }).catch(function () {});
+  }
+
+  function formatActivityTime(ts) {
+    if (!ts) return '';
+    try {
+      return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function renderAiActivity() {
+    var box = $('ai-activity-list');
+    var list = (state.aiSettings && Array.isArray(state.aiSettings.activity)) ? state.aiSettings.activity : [];
+    if (!list.length) {
+      box.innerHTML = '<div class="hint">No AI auto-reply activity yet.</div>';
+      return;
+    }
+    var labels = {
+      sent: 'SENT',
+      skipped: 'SKIP',
+      error: 'ERROR',
+      test_ok: 'TEST OK',
+      test_error: 'TEST ERR',
+    };
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      var cls = labels[item.status] ? item.status : 'skipped';
+      var who = item.chat ? ' ' + escapeHtml(item.chat) : '';
+      var mdl = item.model ? ' · ' + escapeHtml(item.model) : '';
+      html += '<div class="ai-act-row">' +
+        '<div class="ai-act-head">' +
+          '<span class="ai-act-tag ' + cls + '">' + (labels[item.status] || 'INFO') + '</span>' +
+          '<span class="ai-act-meta">' + escapeHtml(formatActivityTime(item.at)) + who + mdl + '</span>' +
+        '</div>' +
+        '<div class="ai-act-detail">' + escapeHtml(item.detail || '') + '</div>' +
+      '</div>';
+    }
+    box.innerHTML = html;
+  }
+
+  function updateAiStatusBanner(chatOverride) {
+    var banner = $('ai-status-banner');
+    var chat = chatOverride !== undefined ? chatOverride : state.activeChat;
+    if (!chat || chat.aiMode !== 'ai' || chat.isGroup || chat.isBot || chat.jid === '13135550002@s.whatsapp.net') {
+      banner.classList.add('hidden');
+      banner.classList.remove('warn', 'error', 'ok');
+      return;
+    }
+    var s = state.aiSettings;
+    if (!s) {
+      banner.classList.add('hidden');
+      return;
+    }
+    var textEl = $('ai-banner-text');
+    var btnEl = $('ai-banner-action');
+    banner.classList.remove('hidden', 'warn', 'error', 'ok');
+
+    if (!s.hasGeminiKey) {
+      banner.classList.add('warn');
+      textEl.textContent = 'AI mode is ON, but no Gemini API key is saved — AI will not reply yet.';
+      btnEl.textContent = 'Add API Key';
+      btnEl.setAttribute('data-action', 'settings');
+    } else if (!s.globalEnabled) {
+      banner.classList.add('warn');
+      textEl.textContent = 'AI mode is ON, but Master Switch is OFF — AI will not reply yet.';
+      btnEl.textContent = 'Turn On Now';
+      btnEl.setAttribute('data-action', 'enable');
+    } else if (s.lastError) {
+      banner.classList.add('error');
+      textEl.textContent = 'AI reply error (' + (s.lastError.model || s.aiModel) + '): ' + s.lastError.detail;
+      btnEl.textContent = 'AI Settings';
+      btnEl.setAttribute('data-action', 'settings');
+    } else {
+      banner.classList.add('ok');
+      textEl.textContent = 'AI auto-reply active (' + s.aiModel + ') — replies to new incoming messages from this contact.';
+      btnEl.textContent = 'Settings';
+      btnEl.setAttribute('data-action', 'settings');
+    }
   }
 
   function syncAiModelInputs(model) {
@@ -700,10 +777,14 @@
     }
   }
 
+  function getSelectedAiModel() {
+    var sel = $('ai-model-select').value;
+    return sel === '__custom__' ? $('ai-model-custom').value.trim() : sel;
+  }
+
   function populateAiSettingsForm() {
     var s = state.aiSettings || {};
     state.clearGeminiKey = false;
-    state.clearImgKey = false;
     $('ai-global-enabled').checked = Boolean(s.globalEnabled);
     $('ai-gemini-key').value = '';
     $('ai-gemini-status').textContent = s.hasGeminiKey ? 'Saved (' + s.geminiKeyHint + ')' : 'Not set';
@@ -713,94 +794,17 @@
     $('ai-system-prompt').value = s.systemPrompt || '';
     $('ai-context-msgs').value = s.contextMessages || 14;
     $('ai-cooldown').value = s.cooldownSeconds || 2;
-
-    var prov = s.imageProvider || 'gemini';
-    if (!DEFAULT_IMAGE_MODELS[prov]) prov = 'gemini';
-    $('img-provider').value = prov;
-    $('img-model').value = s.imageModel || DEFAULT_IMAGE_MODELS[prov] || '';
-    $('img-api-key').value = '';
-    if (s.usingSharedGeminiKey) {
-      $('img-key-status').textContent = 'Using Gemini key above (' + s.imageKeyHint + ')';
-    } else {
-      $('img-key-status').textContent = s.hasImageKey ? 'Saved (' + s.imageKeyHint + ')' : 'Not set';
-    }
-    updateImageProviderHint(prov);
-  }
-
-  function updateImageProviderHint(prov) {
-    var hints = {
-      gemini: 'Leave blank to reuse your Gemini API key above, or paste a separate Google AI Studio key. Example models: gemini-2.5-flash-image, imagen-3.0-generate-002.',
-      openai: 'Use an OpenAI API key. Example models: gpt-image-1, dall-e-3.',
-      replicate: 'Use a Replicate API token. Model format: owner/name (e.g. black-forest-labs/flux-schnell).',
-    };
-    $('img-key-hint').textContent = hints[prov] || 'Uses your own official API key.';
-    $('img-model').placeholder = DEFAULT_IMAGE_MODELS[prov] || '';
+    var resEl = $('ai-test-result');
+    resEl.classList.add('hidden');
+    resEl.classList.remove('alert-info', 'alert-error');
+    resEl.textContent = '';
+    renderAiActivity();
   }
 
   function openAiSettings() {
     loadAiSettings().then(function () {
       populateAiSettingsForm();
       openModal('ai-settings-modal');
-    });
-  }
-
-  // Generate Image modal
-  function updateGenModalMeta() {
-    var s = state.aiSettings;
-    if (!s) return;
-    $('gen-provider-label').textContent = 'Provider: ' + s.imageProvider + ' (' + s.imageModel + ')';
-    $('gen-missing-key').classList.toggle('hidden', Boolean(s.hasImageKey));
-    $('gen-submit-btn').disabled = state.generating || !s.hasImageKey;
-    var sendBtnEl = $('gen-send-btn');
-    if (sendBtnEl) {
-      sendBtnEl.disabled = !state.activeJid || !state.lastGenerated;
-      sendBtnEl.textContent = state.activeChat ? 'Send to ' + (state.activeChat.name || 'Chat') : 'Select a chat to send';
-    }
-  }
-
-  function openGenModal() {
-    $('gen-error').classList.add('hidden');
-    loadAiSettings().then(function () {
-      updateGenModalMeta();
-      openModal('gen-image-modal');
-      $('gen-prompt').focus();
-    });
-  }
-
-  function runImageGeneration() {
-    if (state.generating) return;
-    var prompt = $('gen-prompt').value.trim();
-    var aspect = $('gen-aspect').value;
-    if (!prompt) return;
-    state.generating = true;
-    $('gen-error').classList.add('hidden');
-    $('gen-loading').classList.remove('hidden');
-    $('gen-preview-wrap').classList.add('hidden');
-    $('gen-submit-btn').disabled = true;
-    $('gen-submit-btn').textContent = 'Generating...';
-
-    apiFetch('ai/generate-image', { method: 'POST', body: { prompt: prompt, aspect: aspect } }).then(function (res) {
-      if (!res.ok) {
-        $('gen-error').textContent = res.error || 'Image generation failed.';
-        $('gen-error').classList.remove('hidden');
-        return;
-      }
-      state.lastGenerated = res.data;
-      var url = res.data.previewUrl + '?v=' + Date.now();
-      $('gen-preview-img').src = url;
-      $('gen-preview-meta').textContent = res.data.provider + ' · ' + res.data.model + ' · ' + formatBytes(res.data.size);
-      $('gen-download-btn').href = res.data.previewUrl + '?download=1';
-      $('gen-download-btn').setAttribute('download', res.data.fileName || 'generated.png');
-      $('gen-caption').value = '';
-      $('gen-preview-wrap').classList.remove('hidden');
-    }).catch(function () {
-      $('gen-error').textContent = 'Network error while generating image.';
-      $('gen-error').classList.remove('hidden');
-    }).finally(function () {
-      state.generating = false;
-      $('gen-loading').classList.add('hidden');
-      $('gen-submit-btn').textContent = 'Generate';
-      updateGenModalMeta();
     });
   }
 
@@ -1312,19 +1316,23 @@
     }).finally(function () { btn.disabled = false; });
   });
 
-  // Wire AI Settings & Image Generator events
+  // Wire AI Settings events
   $('ai-settings-btn').addEventListener('click', openAiSettings);
-  $('open-gen-btn').addEventListener('click', openGenModal);
-  $('composer-gen-btn').addEventListener('click', openGenModal);
-  $('gen-open-settings-btn').addEventListener('click', function () {
-    closeModal('gen-image-modal');
-    openAiSettings();
-  });
 
-  $('img-provider').addEventListener('change', function (e) {
-    var prov = e.target.value;
-    $('img-model').value = DEFAULT_IMAGE_MODELS[prov] || '';
-    updateImageProviderHint(prov);
+  $('ai-banner-action').addEventListener('click', function () {
+    var action = $('ai-banner-action').getAttribute('data-action');
+    if (action === 'enable') {
+      apiFetch('ai/settings', { method: 'POST', body: { globalEnabled: true } }).then(function (res) {
+        if (!res.ok) { showToast(res.error || 'Could not enable AI auto-reply.', true); return; }
+        state.aiSettings = res.data;
+        updateAiStatusBanner();
+        showToast('AI auto-reply Master Switch enabled.');
+      }).catch(function () {
+        showToast('Network error while enabling AI auto-reply.', true);
+      });
+    } else {
+      openAiSettings();
+    }
   });
 
   $('ai-model-select').addEventListener('change', function (e) {
@@ -1338,17 +1346,55 @@
     $('ai-gemini-key').value = '';
     $('ai-gemini-status').textContent = 'Will be cleared on save';
   });
-  $('img-key-clear-btn').addEventListener('click', function () {
-    state.clearImgKey = true;
-    $('img-api-key').value = '';
-    $('img-key-status').textContent = 'Will be cleared on save';
+
+  $('ai-test-btn').addEventListener('click', function () {
+    var btn = $('ai-test-btn');
+    var resEl = $('ai-test-result');
+    var model = getSelectedAiModel();
+    if (!model) {
+      showToast('Please select or enter a model ID first.', true);
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Testing...';
+    resEl.classList.remove('hidden', 'alert-info', 'alert-error');
+    resEl.textContent = 'Calling Gemini API (' + model + ')...';
+
+    apiFetch('ai/test', {
+      method: 'POST',
+      body: {
+        geminiApiKey: $('ai-gemini-key').value.trim(),
+        aiModel: model,
+        thinkingLevel: $('ai-thinking-level').value,
+        googleSearch: $('ai-google-search').checked,
+        prompt: $('ai-test-prompt').value.trim() || 'Hi',
+      },
+    }).then(function (res) {
+      if (res.settings) {
+        state.aiSettings = res.settings;
+        renderAiActivity();
+        updateAiStatusBanner();
+      }
+      if (!res.ok) {
+        resEl.classList.add('alert-error');
+        resEl.textContent = 'Failed: ' + (res.error || 'Unknown error');
+        return;
+      }
+      resEl.classList.add('alert-info');
+      resEl.textContent = 'Working (' + res.data.model + ', ' + res.data.latencyMs + ' ms): ' + res.data.reply;
+    }).catch(function () {
+      resEl.classList.add('alert-error');
+      resEl.textContent = 'Network error while calling /api/ai/test.';
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = 'Test API';
+    });
   });
 
   $('ai-settings-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var btn = $('ai-settings-save-btn');
-    var selectedModel = $('ai-model-select').value;
-    var chosenModel = selectedModel === '__custom__' ? $('ai-model-custom').value.trim() : selectedModel;
+    var chosenModel = getSelectedAiModel();
     if (!chosenModel) {
       showToast('Please select or enter a Gemini / Gemma model ID.', true);
       return;
@@ -1362,57 +1408,20 @@
       systemPrompt: $('ai-system-prompt').value,
       contextMessages: Number($('ai-context-msgs').value || 14),
       cooldownSeconds: Number($('ai-cooldown').value || 2),
-      imageProvider: $('img-provider').value,
-      imageModel: $('img-model').value.trim(),
       clearGeminiKey: state.clearGeminiKey,
-      clearImageKey: state.clearImgKey,
     };
     var gKey = $('ai-gemini-key').value.trim();
     if (gKey) { payload.geminiApiKey = gKey; payload.clearGeminiKey = false; }
-    var imKey = $('img-api-key').value.trim();
-    if (imKey) { payload.imageApiKey = imKey; payload.clearImageKey = false; }
 
     apiFetch('ai/settings', { method: 'POST', body: payload }).then(function (res) {
       if (!res.ok) { showToast(res.error || 'Could not save settings.', true); return; }
       state.aiSettings = res.data;
-      updateGenModalMeta();
+      updateAiStatusBanner();
       closeModal('ai-settings-modal');
-      showToast('AI & image settings saved.');
+      showToast('AI settings saved.');
     }).catch(function () {
       showToast('Network error while saving settings.', true);
     }).finally(function () { btn.disabled = false; });
-  });
-
-  $('gen-image-form').addEventListener('submit', function (e) { e.preventDefault(); runImageGeneration(); });
-  $('gen-regen-btn').addEventListener('click', runImageGeneration);
-
-  $('gen-send-btn').addEventListener('click', function () {
-    if (!state.activeJid || !state.lastGenerated) return;
-    var btn = $('gen-send-btn');
-    btn.disabled = true;
-    btn.textContent = 'Sending...';
-    apiFetch('messages/send-generated', {
-      method: 'POST',
-      body: {
-        to: state.activeJid,
-        id: state.lastGenerated.id,
-        caption: $('gen-caption').value.trim(),
-        quotedId: state.replyTo ? state.replyTo.id : null,
-      },
-    }).then(function (res) {
-      if (!res.ok) { showToast(res.error || 'Failed to send image.', true); return; }
-      state.replyTo = null;
-      updateReplyBar();
-      closeModal('gen-image-modal');
-      showToast('Image sent.');
-      if (res.data && res.data.revision) state.revision = res.data.revision;
-      loadChats(true);
-      loadMessages(state.activeJid, true, true);
-    }).catch(function () {
-      showToast('Network error while sending image.', true);
-    }).finally(function () {
-      updateGenModalMeta();
-    });
   });
 
   // Wire Composer events

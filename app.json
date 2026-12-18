@@ -1,6 +1,6 @@
 {
   "name": "Personal WhatsApp Dashboard",
-  "description": "Self-hosted personal WhatsApp Linked Device web dashboard (Node.js + Baileys) with Heroku PostgreSQL persistence, Meta AI support, per-chat AI auto-reply, and official image generation.",
+  "description": "Self-hosted personal WhatsApp Linked Device web dashboard (Node.js + Baileys) with Heroku PostgreSQL persistence, Meta AI support, and per-chat Google Gemini AI auto-reply.",
   "keywords": [
     "whatsapp",
     "baileys",
@@ -62,21 +62,12 @@
       "value": "warn"
     },
     "GEMINI_API_KEY": {
-      "description": "Optional: Google AI Studio (Gemini) API key for per-chat AI auto-reply — also reused automatically for Gemini image generation (can also be set later in the dashboard AI Settings modal).",
+      "description": "Optional: Google AI Studio (Gemini) API key for per-chat AI auto-reply (can also be set later in the dashboard AI Settings modal).",
       "required": false
     },
     "AI_MODEL": {
       "description": "Default Google chat model: gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemma-4-26b-a4b-it, or gemma-4-31b-it.",
       "value": "gemini-3.5-flash-lite",
-      "required": false
-    },
-    "IMAGE_API_PROVIDER": {
-      "description": "Optional default image generator provider: gemini, openai, or replicate.",
-      "value": "gemini",
-      "required": false
-    },
-    "IMAGE_API_KEY": {
-      "description": "Optional: separate API key for your image generator provider (leave blank to reuse GEMINI_API_KEY when provider is gemini).",
       "required": false
     }
   },

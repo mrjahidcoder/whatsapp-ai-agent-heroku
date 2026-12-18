@@ -292,9 +292,28 @@ const bridge = new WhatsAppBridge({
   db,
   logLevel: LOG_LEVEL,
   syncFullHistory: SYNC_FULL_HISTORY,
-  onIncomingMessage: async ({ jid, record }) => {
-    if (!jid || bridge.user?.id === jid) return;
-    if (bridge.store.getChatAiMode(jid) !== 'ai') return;
+  onIncomingMessage: async ({ jid, record, rawType }) => {
+    if (!jid || !record) return;
+    const isSelf = bridge.user?.id === jid || (bridge.user?.lid && bridge.user.lid === jid);
+    const mode = bridge.store.getChatAiMode(jid);
+    if (isSelf) {
+      if (mode === 'ai') {
+        aiService.recordActivity({ status: 'skipped', jid, detail: 'Self-chat is never auto-replied.' });
+        bridge.store.bumpRevision();
+      }
+      return;
+    }
+    if (mode !== 'ai') return;
+    if (rawType && rawType !== 'notify') {
+      aiService.recordActivity({ status: 'skipped', jid, detail: `Ignored non-realtime event (${rawType}).` });
+      bridge.store.bumpRevision();
+      return;
+    }
+    if (record.type !== 'text' || !record.text || !record.text.trim()) {
+      aiService.recordActivity({ status: 'skipped', jid, detail: `Ignored non-text message (${record.type}).` });
+      bridge.store.bumpRevision();
+      return;
+    }
     await aiService.handleIncomingForAutoReply({
       jid,
       record,
@@ -302,6 +321,7 @@ const bridge = new WhatsAppBridge({
       sendReply: async (targetJid, text, quotedId) => {
         await bridge.sendMessage({ to: targetJid, text, quotedId });
       },
+      onEvent: () => bridge.store.bumpRevision(),
     });
   },
 });
@@ -679,35 +699,7 @@ api.post(
   }
 );
 
-api.post('/messages/send-generated', async (req, res) => {
-  try {
-    const to = String(req.body?.to || '').trim();
-    const id = String(req.body?.id || '').trim();
-    const caption = typeof req.body?.caption === 'string' ? req.body.caption : '';
-    const quotedId = req.body?.quotedId ? String(req.body.quotedId) : null;
-    const asDocument = Boolean(req.body?.asDocument);
-    if (!to || !id) {
-      return res.status(400).json({ ok: false, error: 'Recipient and generated image id are required.' });
-    }
-    const gen = aiService.getGeneratedImage(id);
-    const buffer = fs.readFileSync(gen.filePath);
-    const result = await bridge.sendMedia({
-      to,
-      buffer,
-      fileName: gen.fileName,
-      mimetype: gen.mimetype,
-      caption,
-      quotedId,
-      asDocument,
-    });
-    return res.json({ ok: true, data: { ...result, revision: bridge.store.revision } });
-  } catch (err) {
-    const code = Number(err?.statusCode) || 400;
-    return res.status(code).json({ ok: false, error: err?.message || 'Failed to send generated image.' });
-  }
-});
-
-// AI settings & official image generation routes
+// AI settings & test routes (Google Gemini API)
 api.get('/ai/settings', (_req, res) => {
   res.json({ ok: true, data: aiService.getPublicSettings() });
 });
@@ -721,33 +713,23 @@ api.post('/ai/settings', async (req, res) => {
   }
 });
 
-api.post('/ai/generate-image', async (req, res) => {
+api.post('/ai/test', async (req, res) => {
   try {
-    const prompt = String(req.body?.prompt || '');
-    const aspect = String(req.body?.aspect || '1:1');
-    const result = await aiService.generateImage({ prompt, aspect });
-    res.json({ ok: true, data: result });
+    const result = await aiService.testConnection({
+      apiKey: typeof req.body?.geminiApiKey === 'string' ? req.body.geminiApiKey : '',
+      model: typeof req.body?.aiModel === 'string' ? req.body.aiModel : '',
+      thinkingLevel: typeof req.body?.thinkingLevel === 'string' ? req.body.thinkingLevel : undefined,
+      googleSearch: typeof req.body?.googleSearch === 'boolean' ? req.body.googleSearch : undefined,
+      prompt: typeof req.body?.prompt === 'string' ? req.body.prompt : 'Hi',
+    });
+    res.json({ ok: true, data: result, settings: aiService.getPublicSettings() });
   } catch (err) {
-    const code = Number(err?.statusCode) || 500;
-    res.status(code).json({ ok: false, error: err?.message || 'Image generation failed.' });
-  }
-});
-
-api.get('/ai/generated/:id', (req, res) => {
-  try {
-    const gen = aiService.getGeneratedImage(String(req.params.id || '').trim());
-    const forceDownload = req.query.download === '1' || req.query.download === 'true';
-    const baseMime = String(gen.mimetype || 'image/png').split(';')[0].trim().toLowerCase();
-    const headers = {
-      'Content-Type': gen.mimetype,
-      'Content-Disposition': buildContentDisposition(gen.fileName, baseMime, forceDownload),
-      'Cache-Control': 'private, max-age=3600',
-      'X-Content-Type-Options': 'nosniff',
-    };
-    return res.sendFile(path.resolve(gen.filePath), { headers, dotfiles: 'deny' });
-  } catch (err) {
-    const code = Number(err?.statusCode) || 404;
-    return res.status(code).json({ ok: false, error: err?.message || 'Generated image not found.' });
+    const code = Number(err?.statusCode) || 502;
+    res.status(code).json({
+      ok: false,
+      error: err?.message || 'Gemini API test failed.',
+      settings: aiService.getPublicSettings(),
+    });
   }
 });
 

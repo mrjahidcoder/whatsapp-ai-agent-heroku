@@ -12,8 +12,7 @@ Self-hosted personal WhatsApp Linked Device web dashboard powered by Baileys (`@
 - **QR Code & 8-character Pairing Code** linking, reconnect, and session reset/unlink.
 - **Chats & Media:** `All` / `Unread` / `Groups` / `AI` filters, search, reply-to-message, new chat by phone number, inline images/stickers/audio/click-to-play video/documents, lightbox, file upload up to 25 MB (button, drag-and-drop, `Ctrl+V` paste, send-as-document toggle), 100 MB streaming downloads with HTTP `Range`, on-demand phone media recovery, and `Load older messages`.
 - **Meta AI support:** decodes streamed `msmsg` replies and WhatsApp Web `unifiedResponse` images/grids/attachments.
-- **Per-chat Human / AI Auto-Reply:** uses your own **Google Gemini API (Google AI Studio)** key (`GEMINI_API_KEY`). Supports `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemma-4-26b-a4b-it`, and `gemma-4-31b-it` (plus custom model IDs), optional Thinking Level (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`), and optional Google Search grounding. Every chat defaults to `Human`; auto-reply only triggers on 1-on-1 chats explicitly switched to `AI` **and** when the master switch in **AI Settings** is enabled (groups, bots, and self-chat are never auto-replied).
-- **Official Image Generator:** generate images via your own API key (**Google Gemini / Imagen** — automatically reuses your `GEMINI_API_KEY` — plus optional **OpenAI Images** or **Replicate Flux**), preview, download, or send directly to the active chat. Images are stored verbatim from the provider.
+- **Per-chat Human / AI Auto-Reply:** uses your own **Google Gemini API (Google AI Studio)** key (`GEMINI_API_KEY`). Supports `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemma-4-26b-a4b-it`, and `gemma-4-31b-it` (plus custom model IDs), optional Thinking Level (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`), optional Google Search grounding, a built-in **Test API** button, and a **Recent AI Activity** log showing sent/skipped/error events. Every chat defaults to `Human`; auto-reply only triggers on incoming 1-on-1 messages when the chat is set to `AI` **and** the Master Switch in **AI Settings** is enabled (groups, bots, and self-chat are never auto-replied).
 
 ## One-Click Deploy to Heroku
 
@@ -28,6 +27,7 @@ Self-hosted personal WhatsApp Linked Device web dashboard powered by Baileys (`@
 - **Database limits:** `heroku-postgresql:essential-0` provides 1 GB storage and 20 connections. The app caps its pool at `DB_POOL_MAX=5` and keeps large media files out of PostgreSQL.
 - **Optional hardening:** after deploying, you can generate a bcrypt hash with `heroku run "npm run hash-password" -a <app-name>`, save it as `LOGIN_PASSWORD_HASH` in Heroku **Settings -> Config Vars**, and delete `LOGIN_PASSWORD`.
 
-## AI & Image Keys
-- Open the **gear icon** (AI & Image Settings) inside the dashboard, or set `GEMINI_API_KEY` (and optionally `AI_MODEL`, `IMAGE_API_PROVIDER`, `IMAGE_API_KEY`) in Heroku **Settings -> Config Vars**.
+## AI API Key
+- Open the **gear icon** (**AI Settings**) inside the dashboard, or set `GEMINI_API_KEY` (and optionally `AI_MODEL`) in Heroku **Settings -> Config Vars**.
+- Use the **Test API** button inside **AI Settings** to verify your key and model, turn on **Enable AI Auto-Reply (Master Switch)**, and switch any 1-on-1 chat to **AI**.
 - Keys are stored server-side only (in Heroku PostgreSQL) and are never sent back to the browser.

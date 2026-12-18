@@ -505,17 +505,16 @@ export class WhatsAppBridge {
             this.notifyMediaWaiters(saved.id);
           }
           if (
-            isRealtime &&
             saved &&
             !saved.fromMe &&
-            saved.type === 'text' &&
-            saved.text &&
             !isGroupJid(saved.jid) &&
             !isBotJid(saved.jid) &&
             saved.jid !== '13135550002@s.whatsapp.net' &&
             this.onIncomingMessage
           ) {
-            Promise.resolve(this.onIncomingMessage({ jid: saved.jid, record: saved })).catch(() => {});
+            Promise.resolve(this.onIncomingMessage({ jid: saved.jid, record: saved, rawType: type })).catch((err) => {
+              console.error('[ai] onIncomingMessage error:', err?.message || err);
+            });
           }
           if (msg?.message && isBotJid(stripDevice(msg.key?.remoteJid || ''))) {
             const hasContainer = Boolean(saved?.text && saved.text.includes('container://'));
@@ -614,6 +613,7 @@ export class WhatsAppBridge {
       if (meJid && meLid) this.store.registerLidMapping(meLid, meJid);
       this.user = {
         id: meJid,
+        lid: meLid || null,
         phone: jidToPhone(meJid),
         name: me.name || me.verifiedName || 'WhatsApp Account',
       };
