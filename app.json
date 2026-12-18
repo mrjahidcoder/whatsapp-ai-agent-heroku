@@ -1,0 +1,83 @@
+{
+  "name": "Personal WhatsApp Dashboard",
+  "description": "Self-hosted personal WhatsApp Linked Device web dashboard (Node.js + Baileys) with Heroku PostgreSQL persistence, Meta AI support, per-chat AI auto-reply, and official image generation.",
+  "keywords": [
+    "whatsapp",
+    "baileys",
+    "nodejs",
+    "express",
+    "postgresql",
+    "heroku",
+    "docker"
+  ],
+  "success_url": "/",
+  "stack": "container",
+  "env": {
+    "APP_NAME": {
+      "description": "Display title shown in the browser dashboard.",
+      "value": "Personal WhatsApp"
+    },
+    "LOGIN_PASSWORD": {
+      "description": "Password used to sign in to your dashboard (6-512 chars, 8+ recommended). Hashed in memory with bcrypt on startup and never stored in plaintext. You can also set LOGIN_PASSWORD_HASH below and remove this variable afterward.",
+      "required": true
+    },
+    "LOGIN_PASSWORD_HASH": {
+      "description": "Optional: pre-generated bcrypt hash ($2y$10$... or $2b$10$... from 'npm run hash-password'). Overrides LOGIN_PASSWORD when set.",
+      "required": false
+    },
+    "API_KEY": {
+      "description": "Auto-generated random secret for optional X-API-Key API callers.",
+      "generator": "secret"
+    },
+    "TRUST_PROXY": {
+      "description": "Keep true on Heroku so X-Forwarded-Proto HTTPS headers and Secure cookies work properly.",
+      "value": "true"
+    },
+    "COOKIE_SECURE": {
+      "description": "Use 'auto' (sets Secure flag on HTTPS requests) or 'true'.",
+      "value": "auto"
+    },
+    "AUTH_DIR": {
+      "description": "Temporary writable directory on Heroku's ephemeral filesystem (actual WhatsApp auth keys are persisted in PostgreSQL).",
+      "value": "/tmp/wa-auth"
+    },
+    "DATA_DIR": {
+      "description": "Temporary writable directory for local media/message cache on Heroku (chats, metadata, AI settings, and sessions are persisted in PostgreSQL).",
+      "value": "/tmp/wa-data"
+    },
+    "DB_SSL_REJECT_UNAUTHORIZED": {
+      "description": "Keep false for Heroku Postgres SSL certificates unless you supply a custom CA bundle.",
+      "value": "false"
+    },
+    "NODE_OPTIONS": {
+      "description": "Keeps Node.js heap comfortably inside 512 MB Eco/Basic Heroku dynos.",
+      "value": "--max-old-space-size=384"
+    },
+    "SYNC_FULL_HISTORY": {
+      "description": "Set to true to request older message history when pairing a new device (false is recommended on 512 MB dynos / 1 GB essential-0 Postgres).",
+      "value": "false"
+    },
+    "LOG_LEVEL": {
+      "description": "Baileys log verbosity: silent, fatal, error, warn, or info.",
+      "value": "warn"
+    },
+    "OPENROUTER_API_KEY": {
+      "description": "Optional: OpenRouter API key for per-chat AI auto-reply (can also be set later in the dashboard AI Settings modal).",
+      "required": false
+    },
+    "IMAGE_API_PROVIDER": {
+      "description": "Optional default image generator provider: gemini, openai, openrouter, or replicate.",
+      "value": "gemini",
+      "required": false
+    },
+    "IMAGE_API_KEY": {
+      "description": "Optional: API key for your chosen image generator provider (can also be set later in the dashboard AI Settings modal).",
+      "required": false
+    }
+  },
+  "addons": [
+    {
+      "plan": "heroku-postgresql:essential-0"
+    }
+  ]
+}

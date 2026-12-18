@@ -1,0 +1,15 @@
+# Local secrets & runtime configuration (DO NOT COMMIT)
+config.php
+bridge/.env
+
+# WhatsApp Linked Device session keys & local message cache (DO NOT COMMIT)
+bridge/auth_info/
+bridge/data/
+
+# Dependencies & logs
+bridge/node_modules/
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db

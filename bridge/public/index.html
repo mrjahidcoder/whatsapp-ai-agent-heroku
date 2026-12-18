@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personal WhatsApp</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- Boot View -->
+<div id="boot-view" class="boot-wrap">
+  <div class="spinner"></div>
+  <span>Loading...</span>
+</div>
+
+<!-- Login View -->
+<div id="login-view" class="login-wrap hidden">
+  <div class="login-card">
+    <div class="brand-icon" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+      </svg>
+    </div>
+    <h1 id="login-title">Personal WhatsApp</h1>
+    <p class="sub">Enter your dashboard password to continue.</p>
+
+    <div id="login-error" class="alert alert-error hidden" role="alert"></div>
+
+    <form id="login-form" autocomplete="off">
+      <label class="field-label" for="login-password">Password</label>
+      <div class="input-group">
+        <input class="text-input" id="login-password" name="password" type="password" required placeholder="Enter password">
+        <button type="button" class="toggle-pass" id="toggle-pass-btn" aria-label="Show password">Show</button>
+      </div>
+      <button type="submit" class="btn btn-primary btn-full" id="login-submit-btn">Sign In</button>
+    </form>
+
+    <div class="login-footnote">
+      Self-hosted Linked Device dashboard (Node.js + HTML/CSS/JS). Keep this page private and use HTTPS when accessing remotely.
+    </div>
+  </div>
+</div>
+
+<!-- Setup / Linking View -->
+<div id="setup-view" class="setup-shell hidden">
+  <header class="topbar">
+    <div class="topbar-left">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#00a884" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+      </svg>
+      <span id="setup-brand-name">Personal WhatsApp</span>
+    </div>
+    <div class="topbar-right">
+      <span id="setup-status-pill" class="status-pill"><span class="dot"></span><span id="setup-status-text">Checking...</span></span>
+      <button type="button" class="btn btn-secondary" data-action="lock-app">Lock</button>
+    </div>
+  </header>
+
+  <main class="setup-main">
+    <div class="setup-card">
+      <h2>Link Your WhatsApp Account</h2>
+      <p class="muted">Connect as a Linked Device using either a QR code or an 8-character pairing code.</p>
+
+      <div id="setup-alert" class="alert alert-error hidden"></div>
+      <div id="setup-offline" class="alert alert-warn hidden">
+        <strong>Server connection lost.</strong><br>
+        Make sure <code>start.bat</code> (Windows) or <code>npm start</code> inside <code>bridge/</code> is running. This page will reconnect automatically.
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab-btn active" id="tab-qr" role="tab" aria-selected="true">QR Code</button>
+        <button type="button" class="tab-btn" id="tab-pair" role="tab" aria-selected="false">Pairing Code</button>
+      </div>
+
+      <div id="panel-qr">
+        <div id="qr-box" class="qr-box empty">
+          <div class="spinner"></div>
+          <span id="qr-placeholder-text">Waiting for QR code...</span>
+        </div>
+        <ol class="steps-list">
+          <li>Open <strong>WhatsApp</strong> on your phone.</li>
+          <li>Tap <strong>Menu (⋮)</strong> or <strong>Settings</strong> → <strong>Linked Devices</strong>.</li>
+          <li>Tap <strong>Link a Device</strong> and scan the QR code above.</li>
+        </ol>
+      </div>
+
+      <div id="panel-pair" class="hidden">
+        <form id="pair-form">
+          <label class="field-label" for="pair-phone">Phone Number (with country code)</label>
+          <input class="text-input" id="pair-phone" type="tel" inputmode="numeric" placeholder="8801712345678" required>
+          <div class="hint">Digits only, include country code, without + or spaces (example: 8801712345678).</div>
+          <button type="submit" class="btn btn-primary btn-full" id="pair-submit-btn">Get Pairing Code</button>
+        </form>
+
+        <div id="pair-code-box" class="pair-code-display hidden">
+          <div class="hint">Enter this code on your phone</div>
+          <div id="pair-code-value" class="pair-code-value">---- ----</div>
+          <button type="button" class="btn btn-secondary" id="copy-pair-btn">Copy Code</button>
+        </div>
+
+        <ol class="steps-list">
+          <li>Open <strong>WhatsApp</strong> on your phone → <strong>Linked Devices</strong> → <strong>Link a Device</strong>.</li>
+          <li>Tap <strong>Link with phone number instead</strong> at the bottom.</li>
+          <li>Enter the 8-character code shown above.</li>
+        </ol>
+      </div>
+
+      <div class="setup-actions">
+        <button type="button" class="btn btn-secondary" id="reconnect-btn">Reconnect / New QR</button>
+        <button type="button" class="btn btn-danger" id="setup-reset-btn">Reset Session</button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- Main Chat View -->
+<div id="app-view" class="app-shell hidden">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <div class="me-info">
+        <div id="me-avatar" class="avatar sm">ME</div>
+        <div class="me-text">
+          <div id="me-name" class="me-name">WhatsApp</div>
+          <div class="me-phone"><span class="online-dot"></span><span id="me-phone">Connected</span></div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="new-chat-btn" title="New chat">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <button type="button" class="icon-btn sparkle-btn" id="open-gen-btn" title="Generate Image (API)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 17l.9 2.1L22 20l-2.1.9L19 23l-.9-2.1L16 20l2.1-.9L19 17z"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="ai-settings-btn" title="AI &amp; Image Settings">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="refresh-chats-btn" title="Refresh chats">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+        <button type="button" class="icon-btn danger" id="unlink-wa-btn" title="Unlink WhatsApp device">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+        </button>
+        <button type="button" class="icon-btn" data-action="lock-app" title="Lock dashboard">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="sidebar-search">
+      <input type="search" class="search-input" id="chat-search" placeholder="Search name, number, or message...">
+      <div class="filter-row">
+        <button type="button" class="filter-pill active" data-filter="all">All</button>
+        <button type="button" class="filter-pill" data-filter="unread">Unread</button>
+        <button type="button" class="filter-pill" data-filter="groups">Groups</button>
+        <button type="button" class="filter-pill" data-filter="bots">AI</button>
+      </div>
+    </div>
+
+    <div id="chat-list" class="chat-list"></div>
+  </aside>
+
+  <section class="chat-pane">
+    <div id="pane-empty" class="pane-empty">
+      <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#2a3942" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+      </svg>
+      <h3 id="empty-brand-name">Personal WhatsApp</h3>
+      <p>Select a conversation on the left to read messages, or start a new chat by phone number.</p>
+      <button type="button" class="btn btn-primary" id="empty-new-chat-btn">Start New Chat</button>
+    </div>
+
+    <div id="pane-active" class="pane-active hidden">
+      <div class="chat-header">
+        <div class="chat-header-left">
+          <button type="button" class="icon-btn back-btn" id="mobile-back-btn" title="Back to chats">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <div id="active-avatar" class="avatar sm">?</div>
+          <div style="min-width:0;">
+            <div id="active-title" class="chat-title">Chat</div>
+            <div id="active-sub" class="chat-sub"></div>
+          </div>
+        </div>
+        <div class="chat-header-right">
+          <div id="chat-mode-toggle" class="mode-toggle hidden" title="Toggle auto-reply for this chat">
+            <button type="button" class="mode-btn active" data-mode="human">Human</button>
+            <button type="button" class="mode-btn" data-mode="ai">AI</button>
+          </div>
+          <button type="button" class="icon-btn" id="refresh-msgs-btn" title="Refresh messages">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="messages-wrap" class="messages-wrap"></div>
+
+      <div class="composer-wrap">
+        <div id="attach-bar" class="attach-bar hidden">
+          <div class="attach-bar-left">
+            <img id="attach-thumb" class="attach-thumb hidden" src="" alt="Selected preview">
+            <div id="attach-icon" class="attach-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            </div>
+            <div class="attach-meta">
+              <div id="attach-name" class="attach-name"></div>
+              <div class="attach-sub">
+                <span id="attach-size"></span>
+                <label id="attach-doc-wrap" class="attach-doc-toggle hidden">
+                  <input type="checkbox" id="attach-as-doc">
+                  <span>Send as document</span>
+                </label>
+              </div>
+            </div>
+          </div>
+          <button type="button" class="icon-btn" id="cancel-attach-btn" title="Remove file">&times;</button>
+        </div>
+        <div id="reply-bar" class="reply-bar hidden">
+          <div class="reply-bar-text">
+            <strong id="reply-bar-sender">Replying</strong>
+            <span id="reply-bar-body"></span>
+          </div>
+          <button type="button" class="icon-btn" id="cancel-reply-btn" title="Cancel reply">&times;</button>
+        </div>
+        <form id="composer-form" class="composer-row">
+          <input type="file" id="file-input" class="hidden">
+          <button type="button" class="attach-btn" id="attach-btn" title="Attach photo or file (max 25 MB)">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <button type="button" class="attach-btn sparkle-btn" id="composer-gen-btn" title="Generate image with AI API">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 17l.9 2.1L22 20l-2.1.9L19 23l-.9-2.1L16 20l2.1-.9L19 17z"/></svg>
+          </button>
+          <textarea id="composer-input" class="composer-input" rows="1" maxlength="4096" placeholder="Type a message (Enter to send, Shift+Enter for new line)"></textarea>
+          <button type="submit" class="send-btn" id="send-btn" title="Send message" disabled>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+          </button>
+        </form>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- New Chat Modal -->
+<div id="new-chat-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="new-chat-title">
+  <div class="modal-card">
+    <div class="modal-header">
+      <h3 id="new-chat-title">New Chat</h3>
+      <button type="button" class="icon-btn" data-close-modal="new-chat-modal">&times;</button>
+    </div>
+    <form id="new-chat-form">
+      <label class="field-label" for="new-chat-phone">Phone Number (with country code)</label>
+      <input type="tel" class="text-input" id="new-chat-phone" placeholder="8801712345678" required>
+      <div class="hint">Example: 8801712345678 (no + sign or spaces).</div>
+
+      <label class="field-label" for="new-chat-msg" style="margin-top:14px;">Message (optional)</label>
+      <textarea class="textarea-input" id="new-chat-msg" rows="3" maxlength="4096" placeholder="Write an initial message..."></textarea>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="new-chat-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="new-chat-submit">Open Chat</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Unlink / Reset Modal -->
+<div id="unlink-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="unlink-title">
+  <div class="modal-card">
+    <div class="modal-header">
+      <h3 id="unlink-title">Unlink / Reset WhatsApp Session</h3>
+      <button type="button" class="icon-btn" data-close-modal="unlink-modal">&times;</button>
+    </div>
+    <p style="margin:0;color:var(--text-muted);font-size:13.5px;">
+      This will disconnect WhatsApp from this bridge and remove saved Linked Device keys so you can scan a new QR code or pairing code.
+    </p>
+    <label class="checkbox-row">
+      <input type="checkbox" id="clear-msgs-checkbox" checked>
+      <span>Also delete cached local chat history</span>
+    </label>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" data-close-modal="unlink-modal">Cancel</button>
+      <button type="button" class="btn btn-danger" id="confirm-unlink-btn">Unlink &amp; Reset</button>
+    </div>
+  </div>
+</div>
+
+<!-- AI & Image Settings Modal -->
+<div id="ai-settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ai-settings-title">
+  <div class="modal-card wide">
+    <div class="modal-header">
+      <h3 id="ai-settings-title">AI &amp; Image Settings</h3>
+      <button type="button" class="icon-btn" data-close-modal="ai-settings-modal">&times;</button>
+    </div>
+    <form id="ai-settings-form" autocomplete="off">
+      <label class="switch-row">
+        <input type="checkbox" id="ai-global-enabled">
+        <div>
+          <strong>Enable AI Auto-Reply (Master Switch)</strong>
+          <span>Only replies to incoming 1-on-1 chats explicitly switched to <strong>AI</strong> mode. Groups and bots are never auto-replied.</span>
+        </div>
+      </label>
+
+      <div class="settings-section">
+        <h4>Chat Auto-Reply (OpenRouter)</h4>
+        <div class="field-block">
+          <label class="field-label" for="ai-openrouter-key">OpenRouter API Key <span id="ai-or-status" class="key-status"></span></label>
+          <div class="key-row">
+            <input type="password" class="text-input" id="ai-openrouter-key" placeholder="sk-or-v1-... (leave blank to keep saved)">
+            <button type="button" class="btn btn-secondary" id="ai-or-clear-btn">Clear</button>
+          </div>
+          <div class="hint">Stored server-side only in <code>bridge/data/ai-settings.json</code> (never exposed back to the browser).</div>
+        </div>
+        <div class="field-block">
+          <label class="field-label" for="ai-model">Chat Model</label>
+          <input type="text" class="text-input" id="ai-model" list="ai-model-presets" placeholder="openai/gpt-4o-mini">
+          <datalist id="ai-model-presets">
+            <option value="openai/gpt-4o-mini"></option>
+            <option value="google/gemini-2.5-flash"></option>
+            <option value="anthropic/claude-sonnet-4"></option>
+            <option value="minimax/minimax-m2.5:free"></option>
+          </datalist>
+        </div>
+        <div class="field-block">
+          <label class="field-label" for="ai-system-prompt">System Prompt</label>
+          <textarea class="textarea-input" id="ai-system-prompt" rows="4" maxlength="6000"></textarea>
+        </div>
+        <div class="form-row-2 field-block">
+          <div>
+            <label class="field-label" for="ai-context-msgs">Context Messages</label>
+            <input type="number" class="text-input" id="ai-context-msgs" min="4" max="30" value="14">
+          </div>
+          <div>
+            <label class="field-label" for="ai-cooldown">Cooldown (seconds)</label>
+            <input type="number" class="text-input" id="ai-cooldown" min="1" max="60" value="2">
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <h4>Official Image Generator</h4>
+        <div class="form-row-2">
+          <div>
+            <label class="field-label" for="img-provider">Provider</label>
+            <select class="select-input" id="img-provider">
+              <option value="gemini">Google Gemini / Imagen</option>
+              <option value="openai">OpenAI Images</option>
+              <option value="openrouter">OpenRouter (Gemini / Flux)</option>
+              <option value="replicate">Replicate (Flux)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="img-model">Image Model</label>
+            <input type="text" class="text-input" id="img-model" placeholder="gemini-2.5-flash-image">
+          </div>
+        </div>
+        <div class="field-block">
+          <label class="field-label" for="img-api-key">Image Provider API Key <span id="img-key-status" class="key-status"></span></label>
+          <div class="key-row">
+            <input type="password" class="text-input" id="img-api-key" placeholder="API key (leave blank to keep saved)">
+            <button type="button" class="btn btn-secondary" id="img-key-clear-btn">Clear</button>
+          </div>
+          <div id="img-key-hint" class="hint">Uses your own official API key. Images are saved verbatim from the provider.</div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="ai-settings-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="ai-settings-save-btn">Save Settings</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Generate Image Modal -->
+<div id="gen-image-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gen-image-title">
+  <div class="modal-card wide">
+    <div class="modal-header">
+      <h3 id="gen-image-title">Generate Image</h3>
+      <button type="button" class="icon-btn" data-close-modal="gen-image-modal">&times;</button>
+    </div>
+
+    <div class="gen-provider-bar">
+      <span id="gen-provider-label">Provider: —</span>
+      <button type="button" class="link-btn" id="gen-open-settings-btn">Configure API key</button>
+    </div>
+
+    <div id="gen-missing-key" class="alert alert-warn hidden">
+      No image API key is configured yet. Click <strong>Configure API key</strong> to add a Gemini, OpenAI, OpenRouter, or Replicate key.
+    </div>
+    <div id="gen-error" class="alert alert-error hidden"></div>
+
+    <form id="gen-image-form">
+      <label class="field-label" for="gen-prompt">Prompt</label>
+      <textarea class="textarea-input" id="gen-prompt" rows="3" maxlength="2000" required placeholder="Describe the image you want to create (e.g. minimalist studio product photo on a clean soft white surface)..."></textarea>
+      <div class="gen-controls">
+        <div class="aspect-col">
+          <label class="field-label" for="gen-aspect">Aspect Ratio</label>
+          <select class="select-input" id="gen-aspect">
+            <option value="1:1">1:1 Square</option>
+            <option value="4:5">4:5 Portrait</option>
+            <option value="3:4">3:4 Portrait</option>
+            <option value="4:3">4:3 Landscape</option>
+            <option value="16:9">16:9 Wide</option>
+            <option value="9:16">9:16 Story</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary" id="gen-submit-btn" style="flex:1;height:42px;">Generate</button>
+      </div>
+    </form>
+
+    <div id="gen-loading" class="gen-loading hidden">
+      <div class="spinner"></div>
+      <span>Generating image...</span>
+    </div>
+
+    <div id="gen-preview-wrap" class="gen-preview-wrap hidden">
+      <img id="gen-preview-img" class="gen-preview-img" src="" alt="Generated preview">
+      <div id="gen-preview-meta" class="gen-preview-meta"></div>
+      <input type="text" class="text-input" id="gen-caption" maxlength="4096" placeholder="Optional caption when sending to chat...">
+      <div class="gen-preview-actions">
+        <a id="gen-download-btn" class="btn btn-secondary" href="#" download>Download</a>
+        <button type="button" class="btn btn-secondary" id="gen-regen-btn">Regenerate</button>
+        <button type="button" class="btn btn-primary" id="gen-send-btn">Send to Active Chat</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Image Lightbox -->
+<div id="lightbox-modal" class="lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-label="Image preview">
+  <div class="lightbox-bar">
+    <a id="lightbox-download" class="btn btn-secondary" href="#" download>Download</a>
+    <button type="button" class="btn btn-secondary" id="lightbox-close-btn">Close &times;</button>
+  </div>
+  <img id="lightbox-img" class="lightbox-img" src="" alt="Full image preview">
+  <div id="lightbox-caption" class="lightbox-caption hidden"></div>
+</div>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>
