@@ -27,7 +27,7 @@
     lastQr: null,
     activeTab: 'qr',
     aiSettings: null,
-    clearOrKey: false,
+    clearGeminiKey: false,
     clearImgKey: false,
     lastGenerated: null,
     generating: false,
@@ -37,10 +37,16 @@
   var MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
   var SEND_ICON_SVG = '<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>';
 
+  var CHAT_MODEL_PRESETS = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemma-4-26b-a4b-it',
+    'gemma-4-31b-it',
+  ];
+
   var DEFAULT_IMAGE_MODELS = {
     gemini: 'gemini-2.5-flash-image',
     openai: 'gpt-image-1',
-    openrouter: 'google/gemini-2.5-flash-image-preview',
     replicate: 'black-forest-labs/flux-schnell',
   };
 
@@ -679,31 +685,52 @@
     }).catch(function () {});
   }
 
+  function syncAiModelInputs(model) {
+    var val = String(model || CHAT_MODEL_PRESETS[0]).trim() || CHAT_MODEL_PRESETS[0];
+    var sel = $('ai-model-select');
+    var custom = $('ai-model-custom');
+    if (CHAT_MODEL_PRESETS.indexOf(val) !== -1) {
+      sel.value = val;
+      custom.value = '';
+      custom.classList.add('hidden');
+    } else {
+      sel.value = '__custom__';
+      custom.value = val;
+      custom.classList.remove('hidden');
+    }
+  }
+
   function populateAiSettingsForm() {
     var s = state.aiSettings || {};
-    state.clearOrKey = false;
+    state.clearGeminiKey = false;
     state.clearImgKey = false;
     $('ai-global-enabled').checked = Boolean(s.globalEnabled);
-    $('ai-openrouter-key').value = '';
-    $('ai-or-status').textContent = s.hasOpenRouterKey ? 'Saved (' + s.openRouterKeyHint + ')' : 'Not set';
-    $('ai-model').value = s.aiModel || 'openai/gpt-4o-mini';
+    $('ai-gemini-key').value = '';
+    $('ai-gemini-status').textContent = s.hasGeminiKey ? 'Saved (' + s.geminiKeyHint + ')' : 'Not set';
+    syncAiModelInputs(s.aiModel || CHAT_MODEL_PRESETS[0]);
+    $('ai-thinking-level').value = s.thinkingLevel || 'default';
+    $('ai-google-search').checked = Boolean(s.googleSearch);
     $('ai-system-prompt').value = s.systemPrompt || '';
     $('ai-context-msgs').value = s.contextMessages || 14;
     $('ai-cooldown').value = s.cooldownSeconds || 2;
 
     var prov = s.imageProvider || 'gemini';
+    if (!DEFAULT_IMAGE_MODELS[prov]) prov = 'gemini';
     $('img-provider').value = prov;
     $('img-model').value = s.imageModel || DEFAULT_IMAGE_MODELS[prov] || '';
     $('img-api-key').value = '';
-    $('img-key-status').textContent = s.hasImageKey ? 'Saved (' + s.imageKeyHint + ')' : 'Not set';
+    if (s.usingSharedGeminiKey) {
+      $('img-key-status').textContent = 'Using Gemini key above (' + s.imageKeyHint + ')';
+    } else {
+      $('img-key-status').textContent = s.hasImageKey ? 'Saved (' + s.imageKeyHint + ')' : 'Not set';
+    }
     updateImageProviderHint(prov);
   }
 
   function updateImageProviderHint(prov) {
     var hints = {
-      gemini: 'Use a Google AI Studio key. Example models: gemini-2.5-flash-image, imagen-3.0-generate-002.',
+      gemini: 'Leave blank to reuse your Gemini API key above, or paste a separate Google AI Studio key. Example models: gemini-2.5-flash-image, imagen-3.0-generate-002.',
       openai: 'Use an OpenAI API key. Example models: gpt-image-1, dall-e-3.',
-      openrouter: 'Leave blank to reuse your OpenRouter key above, or paste a separate key. Example: google/gemini-2.5-flash-image-preview.',
       replicate: 'Use a Replicate API token. Model format: owner/name (e.g. black-forest-labs/flux-schnell).',
     };
     $('img-key-hint').textContent = hints[prov] || 'Uses your own official API key.';
@@ -1083,8 +1110,8 @@
       updateChatModeToggle(state.activeChat);
       renderChats();
       if (res.data.mode === 'ai') {
-        if (!res.data.hasOpenRouterKey) {
-          showToast('AI mode saved — add your OpenRouter API key in AI Settings.', true);
+        if (!res.data.hasGeminiKey) {
+          showToast('AI mode saved — add your Gemini API key in AI Settings.', true);
         } else if (!res.data.globalEnabled) {
           showToast('AI mode saved — turn on Master Switch in AI Settings to activate.');
         } else {
@@ -1300,10 +1327,16 @@
     updateImageProviderHint(prov);
   });
 
-  $('ai-or-clear-btn').addEventListener('click', function () {
-    state.clearOrKey = true;
-    $('ai-openrouter-key').value = '';
-    $('ai-or-status').textContent = 'Will be cleared on save';
+  $('ai-model-select').addEventListener('change', function (e) {
+    var isCustom = e.target.value === '__custom__';
+    $('ai-model-custom').classList.toggle('hidden', !isCustom);
+    if (isCustom) $('ai-model-custom').focus();
+  });
+
+  $('ai-gemini-clear-btn').addEventListener('click', function () {
+    state.clearGeminiKey = true;
+    $('ai-gemini-key').value = '';
+    $('ai-gemini-status').textContent = 'Will be cleared on save';
   });
   $('img-key-clear-btn').addEventListener('click', function () {
     state.clearImgKey = true;
@@ -1314,20 +1347,28 @@
   $('ai-settings-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var btn = $('ai-settings-save-btn');
+    var selectedModel = $('ai-model-select').value;
+    var chosenModel = selectedModel === '__custom__' ? $('ai-model-custom').value.trim() : selectedModel;
+    if (!chosenModel) {
+      showToast('Please select or enter a Gemini / Gemma model ID.', true);
+      return;
+    }
     btn.disabled = true;
     var payload = {
       globalEnabled: $('ai-global-enabled').checked,
-      aiModel: $('ai-model').value.trim(),
+      aiModel: chosenModel,
+      thinkingLevel: $('ai-thinking-level').value,
+      googleSearch: $('ai-google-search').checked,
       systemPrompt: $('ai-system-prompt').value,
       contextMessages: Number($('ai-context-msgs').value || 14),
       cooldownSeconds: Number($('ai-cooldown').value || 2),
       imageProvider: $('img-provider').value,
       imageModel: $('img-model').value.trim(),
-      clearOpenRouterKey: state.clearOrKey,
+      clearGeminiKey: state.clearGeminiKey,
       clearImageKey: state.clearImgKey,
     };
-    var orKey = $('ai-openrouter-key').value.trim();
-    if (orKey) { payload.openRouterApiKey = orKey; payload.clearOpenRouterKey = false; }
+    var gKey = $('ai-gemini-key').value.trim();
+    if (gKey) { payload.geminiApiKey = gKey; payload.clearGeminiKey = false; }
     var imKey = $('img-api-key').value.trim();
     if (imKey) { payload.imageApiKey = imKey; payload.clearImageKey = false; }
 

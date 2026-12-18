@@ -617,7 +617,7 @@ api.post('/chats/mode', (req, res) => {
         jid: bridge.store.resolveJid(jid),
         mode: saved,
         globalEnabled: pub.globalEnabled,
-        hasOpenRouterKey: pub.hasOpenRouterKey,
+        hasGeminiKey: pub.hasGeminiKey,
         revision: bridge.store.revision,
       },
     });

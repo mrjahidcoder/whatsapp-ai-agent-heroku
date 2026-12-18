@@ -7,7 +7,32 @@ const MAX_GENERATED_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_GENERATED_BYTES = 20 * 1024 * 1024;
 const MAX_REPLIES_PER_MINUTE = 10;
 const ALLOWED_ASPECTS = new Set(['1:1', '3:4', '4:3', '16:9', '9:16', '2:3', '3:2', '4:5', '5:4']);
-const ALLOWED_IMAGE_PROVIDERS = new Set(['gemini', 'openai', 'openrouter', 'replicate']);
+const ALLOWED_IMAGE_PROVIDERS = new Set(['gemini', 'openai', 'replicate']);
+const ALLOWED_THINKING_LEVELS = new Set(['default', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
+
+export const DEFAULT_CHAT_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemma-4-26b-a4b-it',
+  'gemma-4-31b-it',
+];
+export const DEFAULT_CHAT_MODEL = DEFAULT_CHAT_MODELS[0];
+
+function sanitizeGeminiModel(raw, fallback) {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().replace(/^models\//i, '').slice(0, 120);
+  // Reject legacy provider-prefixed IDs such as "openai/gpt-4o-mini"
+  if (!cleaned || !/^[A-Za-z0-9._-]+$/.test(cleaned)) return fallback;
+  return cleaned;
+}
+
+function normalizeThinkingLevel(raw, fallback = 'default') {
+  if (typeof raw !== 'string') return fallback;
+  const v = raw.trim();
+  if (!v || v.toLowerCase() === 'default') return 'default';
+  const upper = v.toUpperCase();
+  return ALLOWED_THINKING_LEVELS.has(upper) ? upper : fallback;
+}
 
 export const DEFAULT_SYSTEM_PROMPT =
   'You are a helpful, polite personal assistant replying on behalf of the account owner on WhatsApp. ' +
@@ -17,7 +42,6 @@ export const DEFAULT_SYSTEM_PROMPT =
 const DEFAULT_IMAGE_MODELS = {
   gemini: 'gemini-2.5-flash-image',
   openai: 'gpt-image-1',
-  openrouter: 'google/gemini-2.5-flash-image-preview',
   replicate: 'black-forest-labs/flux-schnell',
 };
 
@@ -139,13 +163,17 @@ export class AIService {
     const imageProvider = ALLOWED_IMAGE_PROVIDERS.has(provRaw) ? provRaw : 'gemini';
     return {
       globalEnabled: false,
-      openRouterApiKey: String(this.env.OPENROUTER_API_KEY || '').trim(),
-      aiModel: String(this.env.AI_MODEL || 'openai/gpt-4o-mini').trim() || 'openai/gpt-4o-mini',
+      geminiApiKey: String(this.env.GEMINI_API_KEY || '').trim(),
+      geminiKeyCleared: false,
+      aiModel: sanitizeGeminiModel(this.env.AI_MODEL, DEFAULT_CHAT_MODEL),
+      thinkingLevel: normalizeThinkingLevel(this.env.AI_THINKING_LEVEL, 'default'),
+      googleSearch: ['1', 'true', 'yes'].includes(String(this.env.AI_GOOGLE_SEARCH || 'false').trim().toLowerCase()),
       systemPrompt: String(this.env.AI_SYSTEM_PROMPT || DEFAULT_SYSTEM_PROMPT).trim() || DEFAULT_SYSTEM_PROMPT,
       contextMessages: 14,
       cooldownSeconds: 2,
       imageProvider,
       imageApiKey: String(this.env.IMAGE_API_KEY || '').trim(),
+      imageKeyCleared: false,
       imageModel: String(this.env.IMAGE_MODEL || DEFAULT_IMAGE_MODELS[imageProvider]).trim() || DEFAULT_IMAGE_MODELS[imageProvider],
     };
   }
@@ -154,13 +182,19 @@ export class AIService {
     const base = this.envDefaults();
     if (!saved || typeof saved !== 'object') return base;
     const prov = ALLOWED_IMAGE_PROVIDERS.has(saved.imageProvider) ? saved.imageProvider : base.imageProvider;
+    const rawImgModel = typeof saved.imageModel === 'string' && saved.imageModel.trim() ? saved.imageModel.trim() : '';
+    const imageModel = (prov === 'gemini' || prov === 'openai')
+      ? sanitizeGeminiModel(rawImgModel, DEFAULT_IMAGE_MODELS[prov])
+      : (rawImgModel || DEFAULT_IMAGE_MODELS[prov]);
     return {
       globalEnabled: Boolean(saved.globalEnabled),
-      openRouterApiKey: typeof saved.openRouterApiKey === 'string' && saved.openRouterApiKey.trim()
-        ? saved.openRouterApiKey.trim()
-        : (saved.openRouterKeyCleared ? '' : base.openRouterApiKey),
-      openRouterKeyCleared: Boolean(saved.openRouterKeyCleared),
-      aiModel: typeof saved.aiModel === 'string' && saved.aiModel.trim() ? saved.aiModel.trim() : base.aiModel,
+      geminiApiKey: typeof saved.geminiApiKey === 'string' && saved.geminiApiKey.trim()
+        ? saved.geminiApiKey.trim()
+        : (saved.geminiKeyCleared ? '' : base.geminiApiKey),
+      geminiKeyCleared: Boolean(saved.geminiKeyCleared),
+      aiModel: sanitizeGeminiModel(saved.aiModel, base.aiModel),
+      thinkingLevel: normalizeThinkingLevel(saved.thinkingLevel, base.thinkingLevel),
+      googleSearch: typeof saved.googleSearch === 'boolean' ? saved.googleSearch : base.googleSearch,
       systemPrompt: typeof saved.systemPrompt === 'string' && saved.systemPrompt.trim() ? saved.systemPrompt.trim() : base.systemPrompt,
       contextMessages: Math.max(4, Math.min(30, Number(saved.contextMessages) || base.contextMessages)),
       cooldownSeconds: Math.max(1, Math.min(60, Number(saved.cooldownSeconds) || base.cooldownSeconds)),
@@ -169,9 +203,7 @@ export class AIService {
         ? saved.imageApiKey.trim()
         : (saved.imageKeyCleared ? '' : base.imageApiKey),
       imageKeyCleared: Boolean(saved.imageKeyCleared),
-      imageModel: typeof saved.imageModel === 'string' && saved.imageModel.trim()
-        ? saved.imageModel.trim()
-        : DEFAULT_IMAGE_MODELS[prov],
+      imageModel,
     };
   }
 
@@ -200,17 +232,22 @@ export class AIService {
 
   getPublicSettings() {
     const s = this.settings;
-    const effectiveImageKey = s.imageApiKey || (s.imageProvider === 'openrouter' ? s.openRouterApiKey : '');
+    const usingSharedGeminiKey = !s.imageApiKey && s.imageProvider === 'gemini' && Boolean(s.geminiApiKey);
+    const effectiveImageKey = s.imageApiKey || (s.imageProvider === 'gemini' ? s.geminiApiKey : '');
     return {
       globalEnabled: Boolean(s.globalEnabled),
-      hasOpenRouterKey: Boolean(s.openRouterApiKey),
-      openRouterKeyHint: maskSecret(s.openRouterApiKey),
+      hasGeminiKey: Boolean(s.geminiApiKey),
+      geminiKeyHint: maskSecret(s.geminiApiKey),
       aiModel: s.aiModel,
+      aiModelPresets: DEFAULT_CHAT_MODELS,
+      thinkingLevel: s.thinkingLevel,
+      googleSearch: Boolean(s.googleSearch),
       systemPrompt: s.systemPrompt,
       contextMessages: s.contextMessages,
       cooldownSeconds: s.cooldownSeconds,
       imageProvider: s.imageProvider,
       hasImageKey: Boolean(effectiveImageKey),
+      usingSharedGeminiKey,
       imageKeyHint: maskSecret(effectiveImageKey),
       imageModel: s.imageModel,
       defaultImageModels: DEFAULT_IMAGE_MODELS,
@@ -221,17 +258,23 @@ export class AIService {
     const next = { ...this.settings };
     if (typeof patch.globalEnabled === 'boolean') next.globalEnabled = patch.globalEnabled;
 
-    if (patch.clearOpenRouterKey === true) {
-      next.openRouterApiKey = '';
-      next.openRouterKeyCleared = true;
-    } else if (typeof patch.openRouterApiKey === 'string' && patch.openRouterApiKey.trim()) {
-      next.openRouterApiKey = patch.openRouterApiKey.trim().slice(0, 512);
-      next.openRouterKeyCleared = false;
+    if (patch.clearGeminiKey === true) {
+      next.geminiApiKey = '';
+      next.geminiKeyCleared = true;
+    } else if (typeof patch.geminiApiKey === 'string' && patch.geminiApiKey.trim()) {
+      next.geminiApiKey = patch.geminiApiKey.trim().slice(0, 512);
+      next.geminiKeyCleared = false;
     }
 
     if (typeof patch.aiModel === 'string' && patch.aiModel.trim()) {
-      const m = patch.aiModel.trim().slice(0, 120);
-      if (/^[A-Za-z0-9._:/-]+$/.test(m)) next.aiModel = m;
+      const m = sanitizeGeminiModel(patch.aiModel, '');
+      if (m) next.aiModel = m;
+    }
+    if (typeof patch.thinkingLevel === 'string') {
+      next.thinkingLevel = normalizeThinkingLevel(patch.thinkingLevel, next.thinkingLevel);
+    }
+    if (typeof patch.googleSearch === 'boolean') {
+      next.googleSearch = patch.googleSearch;
     }
     if (typeof patch.systemPrompt === 'string') {
       const sp = patch.systemPrompt.trim().slice(0, 6000);
@@ -278,7 +321,7 @@ export class AIService {
 
   canAutoReply(jid, msgId) {
     if (!this.settings.globalEnabled) return false;
-    if (!this.settings.openRouterApiKey) return false;
+    if (!this.settings.geminiApiKey) return false;
     if (!jid || !msgId) return false;
     if (this.inFlightChats.has(jid)) return false;
 
@@ -301,56 +344,99 @@ export class AIService {
   }
 
   async generateChatReply(historyMessages) {
-    const apiKey = this.settings.openRouterApiKey;
+    const apiKey = this.settings.geminiApiKey;
     if (!apiKey) {
-      const err = new Error('OpenRouter API key is not configured.');
+      const err = new Error('Google Gemini API key is not configured.');
       err.statusCode = 400;
       throw err;
     }
 
-    const trimmed = (Array.isArray(historyMessages) ? historyMessages : [])
+    const recent = (Array.isArray(historyMessages) ? historyMessages : [])
       .filter((m) => m && !m.deleted && typeof m.text === 'string' && m.text.trim())
       .slice(-this.settings.contextMessages)
       .map((m) => ({
-        role: m.fromMe ? 'assistant' : 'user',
-        content: m.text.trim().slice(0, 2000),
+        role: m.fromMe ? 'model' : 'user',
+        text: m.text.trim().slice(0, 2000),
       }));
 
-    if (!trimmed.length) return null;
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 35000);
-    try {
-      const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': String(this.env.APP_PUBLIC_URL || 'http://127.0.0.1:3001'),
-          'X-Title': 'Personal WhatsApp Bridge',
-        },
-        body: JSON.stringify({
-          model: this.settings.aiModel,
-          messages: [
-            { role: 'system', content: this.settings.systemPrompt },
-            ...trimmed,
-          ],
-          max_tokens: 600,
-        }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        const msg = data?.error?.message || `OpenRouter returned HTTP ${resp.status}`;
-        const err = new Error(msg);
-        err.statusCode = resp.status >= 400 && resp.status < 600 ? resp.status : 502;
-        throw err;
+    // Gemini generateContent expects alternating user/model turns starting with user.
+    const contents = [];
+    for (const item of recent) {
+      if (!contents.length && item.role !== 'user') continue;
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === item.role) {
+        prev.parts[0].text += `\n${item.text}`;
+      } else {
+        contents.push({ role: item.role, parts: [{ text: item.text }] });
       }
-      const text = data?.choices?.[0]?.message?.content;
-      return typeof text === 'string' ? text.trim().slice(0, 3500) : null;
-    } finally {
-      clearTimeout(timer);
     }
+    if (!contents.length) return null;
+
+    const model = sanitizeGeminiModel(this.settings.aiModel, DEFAULT_CHAT_MODEL);
+    const thinkingLevel = normalizeThinkingLevel(this.settings.thinkingLevel, 'default');
+    const maxOutputTokens = thinkingLevel === 'HIGH' ? 4096 : (thinkingLevel === 'MEDIUM' ? 2048 : 1536);
+    const timeoutMs = thinkingLevel === 'HIGH' ? 55000 : 35000;
+
+    const buildBody = (inlineSystem) => {
+      const bodyContents = inlineSystem
+        ? contents.map((c, i) => (i === 0 && this.settings.systemPrompt
+          ? { role: c.role, parts: [{ text: `Instructions:\n${this.settings.systemPrompt}\n\nMessage:\n${c.parts[0].text}` }] }
+          : c))
+        : contents;
+      const generationConfig = { maxOutputTokens };
+      if (thinkingLevel !== 'default') {
+        generationConfig.thinkingConfig = { thinkingLevel };
+      }
+      const payload = { contents: bodyContents, generationConfig };
+      if (!inlineSystem && this.settings.systemPrompt) {
+        payload.systemInstruction = { parts: [{ text: this.settings.systemPrompt }] };
+      }
+      if (this.settings.googleSearch) {
+        payload.tools = [{ googleSearch: {} }];
+      }
+      return payload;
+    };
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const callGemini = async (inlineSystem) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(buildBody(inlineSystem)),
+        });
+        const data = await resp.json().catch(() => ({}));
+        return { resp, data };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    let { resp, data } = await callGemini(false);
+    if (!resp.ok && resp.status === 400 && /developer instruction|system instruction/i.test(String(data?.error?.message || ''))) {
+      ({ resp, data } = await callGemini(true));
+    }
+    if (!resp.ok) {
+      const msg = data?.error?.message || `Gemini API returned HTTP ${resp.status}`;
+      const err = new Error(msg);
+      err.statusCode = resp.status >= 400 && resp.status < 600 ? resp.status : 502;
+      throw err;
+    }
+
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    // Exclude internal reasoning parts (thought: true) so only the final reply is sent to WhatsApp.
+    const text = parts
+      .filter((p) => p && typeof p.text === 'string' && !p.thought)
+      .map((p) => p.text)
+      .join('')
+      .trim();
+    return text ? text.slice(0, 3500) : null;
   }
 
   async handleIncomingForAutoReply({ jid, record, getHistory, sendReply }) {
@@ -441,7 +527,7 @@ export class AIService {
     const safeAspect = ALLOWED_ASPECTS.has(aspect) ? aspect : '1:1';
     const provider = this.settings.imageProvider;
     const model = this.settings.imageModel || DEFAULT_IMAGE_MODELS[provider];
-    const apiKey = this.settings.imageApiKey || (provider === 'openrouter' ? this.settings.openRouterApiKey : '');
+    const apiKey = this.settings.imageApiKey || (provider === 'gemini' ? this.settings.geminiApiKey : '');
     if (!apiKey) {
       const err = new Error(`No API key configured for image provider "${provider}". Open AI Settings to add your key.`);
       err.statusCode = 400;
@@ -453,8 +539,6 @@ export class AIService {
       result = await this.generateViaGemini({ apiKey, model, prompt: cleanPrompt, aspect: safeAspect });
     } else if (provider === 'openai') {
       result = await this.generateViaOpenAI({ apiKey, model, prompt: cleanPrompt, aspect: safeAspect });
-    } else if (provider === 'openrouter') {
-      result = await this.generateViaOpenRouter({ apiKey, model, prompt: cleanPrompt, aspect: safeAspect });
     } else if (provider === 'replicate') {
       result = await this.generateViaReplicate({ apiKey, model, prompt: cleanPrompt, aspect: safeAspect });
     } else {
@@ -563,46 +647,6 @@ export class AIService {
       return fetchProviderImage(item.url, ['blob.core.windows.net', 'oaidalleapiprodscus.blob.core.windows.net', 'openai.com']);
     }
     throw Object.assign(new Error('OpenAI returned no image.'), { statusCode: 502 });
-  }
-
-  async generateViaOpenRouter({ apiKey, model, prompt, aspect }) {
-    const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': String(this.env.APP_PUBLIC_URL || 'http://127.0.0.1:3001'),
-        'X-Title': 'Personal WhatsApp Bridge',
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: prompt }],
-        modalities: ['image', 'text'],
-        image_config: { aspect_ratio: aspect },
-      }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const err = new Error(data?.error?.message || `OpenRouter returned HTTP ${resp.status}`);
-      err.statusCode = resp.status >= 400 && resp.status < 600 ? resp.status : 502;
-      throw err;
-    }
-    const msg = data?.choices?.[0]?.message;
-    const imgUrl = msg?.images?.[0]?.image_url?.url || msg?.images?.[0]?.url || null;
-    if (typeof imgUrl === 'string' && imgUrl.startsWith('data:image/')) {
-      const parsed = parseDataUrlImage(imgUrl);
-      if (parsed) return parsed;
-    }
-    if (Array.isArray(msg?.content)) {
-      for (const part of msg.content) {
-        const u = part?.image_url?.url;
-        if (typeof u === 'string' && u.startsWith('data:image/')) {
-          const parsed = parseDataUrlImage(u);
-          if (parsed) return parsed;
-        }
-      }
-    }
-    throw Object.assign(new Error(typeof msg?.content === 'string' ? msg.content : 'OpenRouter returned no image.'), { statusCode: 502 });
   }
 
   async generateViaReplicate({ apiKey, model, prompt, aspect }) {
