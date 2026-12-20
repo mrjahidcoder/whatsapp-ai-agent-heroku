@@ -66,8 +66,30 @@
       "required": false
     },
     "AI_MODEL": {
-      "description": "Default Google chat model: gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemma-4-26b-a4b-it, or gemma-4-31b-it.",
+      "description": "Default Google Gemini chat model: gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemma-4-26b-a4b-it, or gemma-4-31b-it.",
       "value": "gemini-3.5-flash-lite",
+      "required": false
+    },
+    "AI_PROVIDER": {
+      "description": "Optional default AI provider: 'gemini' (official Google Gemini API) or 'aistudio' (custom deployed ai-studio-api server).",
+      "value": "gemini",
+      "required": false
+    },
+    "AISTUDIO_API_URL": {
+      "description": "Optional: Base URL of your deployed ai-studio-api Heroku server (e.g. https://your-aistudio-app.herokuapp.com). Can also be set in the dashboard AI Settings modal.",
+      "required": false
+    },
+    "AISTUDIO_API_KEY": {
+      "description": "Optional: Client API key (X-API-Key) for your deployed ai-studio-api server. Can also be set in the dashboard AI Settings modal.",
+      "required": false
+    },
+    "AISTUDIO_MODEL": {
+      "description": "Optional: Default model ID to request on ai-studio-api (leave blank to keep the active model inside AI Studio).",
+      "required": false
+    },
+    "AISTUDIO_TIMEOUT_SECONDS": {
+      "description": "Optional: Max seconds to wait for an async ai-studio-api job (30-600, default 180).",
+      "value": "180",
       "required": false
     }
   },

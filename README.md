@@ -12,7 +12,10 @@ Self-hosted personal WhatsApp Linked Device web dashboard powered by Baileys (`@
 - **QR Code & 8-character Pairing Code** linking, reconnect, and session reset/unlink.
 - **Chats & Media:** `All` / `Unread` / `Groups` / `AI` filters, search, reply-to-message, new chat by phone number, inline images/stickers/audio/click-to-play video/documents, lightbox, file upload up to 25 MB (button, drag-and-drop, `Ctrl+V` paste, send-as-document toggle), 100 MB streaming downloads with HTTP `Range`, on-demand phone media recovery, and `Load older messages`.
 - **Meta AI support:** decodes streamed `msmsg` replies and WhatsApp Web `unifiedResponse` images/grids/attachments.
-- **Per-chat Human / AI Auto-Reply:** uses your own **Google Gemini API (Google AI Studio)** key (`GEMINI_API_KEY`). Supports `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemma-4-26b-a4b-it`, and `gemma-4-31b-it` (plus custom model IDs), optional Thinking Level (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`), optional Google Search grounding, a built-in **Test API** button, and a **Recent AI Activity** log showing sent/skipped/error events. Every chat defaults to `Human`; auto-reply only triggers on incoming 1-on-1 messages when the chat is set to `AI` **and** the Master Switch in **AI Settings** is enabled (groups, bots, and self-chat are never auto-replied).
+- **Per-chat Human / AI Auto-Reply (Dual Provider):** switch between:
+  1. **Official Google Gemini API** (`GEMINI_API_KEY`) — supports `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemma-4-26b-a4b-it`, and `gemma-4-31b-it` (plus custom model IDs), optional Thinking Level (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`), optional Google Search grounding, and persistent multi-turn chat context per contact (including quoted-reply & media tags, 4–100 message window, same-second turn ordering, and queued follow-ups).
+  2. **Custom `ai-studio-api` Server** (`AISTUDIO_API_URL` + `AISTUDIO_API_KEY`) — integrates with your deployed `ai-studio-api` backend using async jobs (`POST /api/chat/start` + `GET /api/chat/jobs/{job_id}?exclude_base64=true`), persists each contact's `conversation_id` in PostgreSQL, tracks `hasServerTurn` (never repeats `new_chat: true` while `conversation_id` is `null`), serializes calls for the single Chrome worker, isolates unsaved threads across contacts, omits `model` on unchanged follow-ups, switches models in-place, forwards generated images to WhatsApp, and seeds system prompt + recent history on Turn 1.
+  - Includes a built-in **Test API / Test Server** button, per-chat **Reset Context** button, and a **Recent AI Activity** log. Every chat defaults to `Human`; auto-reply only triggers on incoming 1-on-1 messages when the chat is set to `AI` **and** the Master Switch in **AI Settings** is enabled (groups, bots, and self-chat are never auto-replied).
 
 ## One-Click Deploy to Heroku
 
@@ -27,7 +30,10 @@ Self-hosted personal WhatsApp Linked Device web dashboard powered by Baileys (`@
 - **Database limits:** `heroku-postgresql:essential-0` provides 1 GB storage and 20 connections. The app caps its pool at `DB_POOL_MAX=5` and keeps large media files out of PostgreSQL.
 - **Optional hardening:** after deploying, you can generate a bcrypt hash with `heroku run "npm run hash-password" -a <app-name>`, save it as `LOGIN_PASSWORD_HASH` in Heroku **Settings -> Config Vars**, and delete `LOGIN_PASSWORD`.
 
-## AI API Key
-- Open the **gear icon** (**AI Settings**) inside the dashboard, or set `GEMINI_API_KEY` (and optionally `AI_MODEL`) in Heroku **Settings -> Config Vars**.
-- Use the **Test API** button inside **AI Settings** to verify your key and model, turn on **Enable AI Auto-Reply (Master Switch)**, and switch any 1-on-1 chat to **AI**.
-- Keys are stored server-side only (in Heroku PostgreSQL) and are never sent back to the browser.
+## AI Provider Configuration
+- Open the **gear icon** (**AI Settings**) inside the dashboard to switch between **Google Gemini API** and **AI Studio API Server**, or set Config Vars in Heroku **Settings -> Config Vars**:
+  - **Google Gemini API:** `GEMINI_API_KEY`, `AI_MODEL`, `AI_THINKING_LEVEL`, `AI_GOOGLE_SEARCH`
+  - **Custom `ai-studio-api` Server:** `AI_PROVIDER=aistudio`, `AISTUDIO_API_URL=https://your-aistudio-app.herokuapp.com`, `AISTUDIO_API_KEY=<client-key>`, optional `AISTUDIO_MODEL`, optional `AISTUDIO_TIMEOUT_SECONDS` (default `180`)
+- Use **Test API** (for Gemini) or **Test Server** (for AI Studio API — checks `/health` and `/api/models` without disturbing active chats; optional checkbox runs a full test prompt).
+- Turn on **Enable AI Auto-Reply (Master Switch)**, and switch any 1-on-1 chat to **AI**. Use **Reset Context** in the AI banner above the composer whenever you want a fresh conversation thread for that contact.
+- Keys are stored server-side only (in Heroku PostgreSQL when set in the UI; env Config Vars are never copied over in DB so Config Var rotations stay live) and are never sent back to the browser.

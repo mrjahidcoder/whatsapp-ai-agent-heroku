@@ -11,6 +11,7 @@
     lastChatsRevision: -1,
     lastMsgsRevision: -1,
     lastMsgsJid: null,
+    lastRenderedMsgSig: '',
     msgLimit: 200,
     chats: [],
     activeJid: null,
@@ -27,7 +28,10 @@
     lastQr: null,
     activeTab: 'qr',
     aiSettings: null,
+    aiFormProvider: 'gemini',
     clearGeminiKey: false,
+    clearAiStudioUrl: false,
+    clearAiStudioKey: false,
   };
 
   var AVATAR_COLORS = ['#00a884', '#2b8a9e', '#6c7ae0', '#9c6ade', '#d97757', '#c0567a', '#3d9970', '#4f86c6', '#b8863b'];
@@ -37,6 +41,15 @@
   var CHAT_MODEL_PRESETS = [
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
+    'gemma-4-26b-a4b-it',
+    'gemma-4-31b-it',
+  ];
+
+  var AISTUDIO_MODEL_PRESETS = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-3.1-flash-lite',
+    'gemini-4-hydrogen',
     'gemma-4-26b-a4b-it',
     'gemma-4-31b-it',
   ];
@@ -494,6 +507,25 @@
     return out;
   }
 
+  function buildMessagesSignature(chat, messages) {
+    var parts = [chat ? chat.jid : '', chat && chat.isGroup ? '1' : '0'];
+    for (var i = 0; i < messages.length; i++) {
+      var m = messages[i];
+      parts.push(
+        (m.id || '') + ':' +
+        (m.timestamp || 0) + ':' +
+        (m.deleted ? '1' : '0') + ':' +
+        (m.edited ? '1' : '0') + ':' +
+        (m.status == null ? '' : m.status) + ':' +
+        (m.hasMedia ? '1' : '0') + ':' +
+        (m.richImages ? m.richImages.length : 0) + ':' +
+        (m.text ? m.text.length : 0) + ':' +
+        (m.text ? m.text.slice(0, 24) + m.text.slice(-24) : '')
+      );
+    }
+    return parts.join('|');
+  }
+
   function renderMessages(forceScroll) {
     var wrap = $('messages-wrap');
     var wasNearBottom = (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 90;
@@ -506,6 +538,12 @@
       $('active-avatar').style.background = colorFor(chat.jid);
       updateChatModeToggle(chat);
     }
+
+    var sig = buildMessagesSignature(chat, state.messages);
+    if (!forceScroll && sig === state.lastRenderedMsgSig) {
+      return;
+    }
+    state.lastRenderedMsgSig = sig;
 
     if (!state.messages.length) {
       wrap.innerHTML = '<div class="date-divider">No messages in this chat yet. Send one below.</div>';
@@ -710,11 +748,12 @@
       var item = list[i];
       var cls = labels[item.status] ? item.status : 'skipped';
       var who = item.chat ? ' ' + escapeHtml(item.chat) : '';
+      var prov = item.provider === 'aistudio' ? 'AI Studio' : 'Gemini';
       var mdl = item.model ? ' · ' + escapeHtml(item.model) : '';
       html += '<div class="ai-act-row">' +
         '<div class="ai-act-head">' +
           '<span class="ai-act-tag ' + cls + '">' + (labels[item.status] || 'INFO') + '</span>' +
-          '<span class="ai-act-meta">' + escapeHtml(formatActivityTime(item.at)) + who + mdl + '</span>' +
+          '<span class="ai-act-meta">' + escapeHtml(formatActivityTime(item.at)) + ' · ' + prov + who + mdl + '</span>' +
         '</div>' +
         '<div class="ai-act-detail">' + escapeHtml(item.detail || '') + '</div>' +
       '</div>';
@@ -737,9 +776,18 @@
     }
     var textEl = $('ai-banner-text');
     var btnEl = $('ai-banner-action');
+    var resetBtn = $('ai-banner-reset');
+    var isStudio = s.aiProvider === 'aistudio';
+    var ctx = chat.aiContext || {};
     banner.classList.remove('hidden', 'warn', 'error', 'ok');
+    resetBtn.classList.remove('hidden');
 
-    if (!s.hasGeminiKey) {
+    if (isStudio && !s.aiStudioUrl) {
+      banner.classList.add('warn');
+      textEl.textContent = 'AI mode is ON, but AI Studio API Server URL is not configured.';
+      btnEl.textContent = 'Configure';
+      btnEl.setAttribute('data-action', 'settings');
+    } else if (!isStudio && !s.hasGeminiKey) {
       banner.classList.add('warn');
       textEl.textContent = 'AI mode is ON, but no Gemini API key is saved — AI will not reply yet.';
       btnEl.textContent = 'Add API Key';
@@ -749,17 +797,52 @@
       textEl.textContent = 'AI mode is ON, but Master Switch is OFF — AI will not reply yet.';
       btnEl.textContent = 'Turn On Now';
       btnEl.setAttribute('data-action', 'enable');
-    } else if (s.lastError) {
+    } else if (isStudio && ctx.aiStudioLastError) {
       banner.classList.add('error');
-      textEl.textContent = 'AI reply error (' + (s.lastError.model || s.aiModel) + '): ' + s.lastError.detail;
+      textEl.textContent = 'AI Studio API error: ' + ctx.aiStudioLastError;
       btnEl.textContent = 'AI Settings';
+      btnEl.setAttribute('data-action', 'settings');
+    } else if (s.lastError && (!s.lastError.provider || s.lastError.provider === s.aiProvider)) {
+      banner.classList.add('error');
+      textEl.textContent = (isStudio ? 'AI Studio' : 'AI') + ' reply error (' + (s.lastError.model || (isStudio ? (s.aiStudioModel || 'active') : s.aiModel)) + '): ' + s.lastError.detail;
+      btnEl.textContent = 'AI Settings';
+      btnEl.setAttribute('data-action', 'settings');
+    } else if (isStudio) {
+      banner.classList.add('ok');
+      var threadLabel = ctx.aiStudioConversationId
+        ? 'Thread ' + ctx.aiStudioConversationId.slice(0, 10) + '… (' + (ctx.aiStudioTurns || 0) + 't)'
+        : (ctx.aiStudioHasServerTurn ? 'Live thread (unsaved ID)' : 'New thread on next msg');
+      var modelLabel = ctx.aiStudioModel || s.aiStudioModel || 'active model';
+      textEl.textContent = 'AI Studio API (' + modelLabel + ') · ' + threadLabel;
+      btnEl.textContent = 'Settings';
       btnEl.setAttribute('data-action', 'settings');
     } else {
       banner.classList.add('ok');
-      textEl.textContent = 'AI auto-reply active (' + s.aiModel + ') — replies to new incoming messages from this contact.';
+      var sessionLabel = ctx.geminiSessionId ? ' · Session ' + ctx.geminiSessionId.slice(0, 8) : '';
+      textEl.textContent = 'Gemini API (' + s.aiModel + ') · Context window: ' + (s.contextMessages || 20) + ' msgs' + sessionLabel;
       btnEl.textContent = 'Settings';
       btnEl.setAttribute('data-action', 'settings');
     }
+  }
+
+  function switchAiProviderTab(provider) {
+    var target = provider === 'aistudio' ? 'aistudio' : 'gemini';
+    state.aiFormProvider = target;
+    var isStudio = target === 'aistudio';
+    $('ai-tab-gemini').classList.toggle('active', !isStudio);
+    $('ai-tab-aistudio').classList.toggle('active', isStudio);
+    $('ai-tab-gemini').setAttribute('aria-selected', isStudio ? 'false' : 'true');
+    $('ai-tab-aistudio').setAttribute('aria-selected', isStudio ? 'true' : 'false');
+    $('ai-panel-gemini').classList.toggle('hidden', isStudio);
+    $('ai-panel-aistudio').classList.toggle('hidden', !isStudio);
+    $('ai-test-run-prompt-wrap').classList.toggle('hidden', !isStudio);
+    $('ai-test-label').textContent = isStudio
+      ? 'Test AI Studio API Server'
+      : 'Test API Key & Model';
+    $('ai-test-btn').textContent = isStudio ? 'Test Server' : 'Test API';
+    $('ai-provider-hint').textContent = isStudio
+      ? 'Connects to your deployed ai-studio-api backend using async jobs and persistent per-chat conversation_id.'
+      : 'Uses your official Google AI Studio REST API key with full multi-turn chat history per contact.';
   }
 
   function syncAiModelInputs(model) {
@@ -777,22 +860,69 @@
     }
   }
 
+  function syncAiStudioModelInputs(model) {
+    var val = String(model || '').trim();
+    var sel = $('ai-studio-model-select');
+    var custom = $('ai-studio-model-custom');
+    if (!val) {
+      sel.value = '';
+      custom.value = '';
+      custom.classList.add('hidden');
+    } else if (AISTUDIO_MODEL_PRESETS.indexOf(val) !== -1) {
+      sel.value = val;
+      custom.value = '';
+      custom.classList.add('hidden');
+    } else {
+      sel.value = '__custom__';
+      custom.value = val;
+      custom.classList.remove('hidden');
+    }
+  }
+
   function getSelectedAiModel() {
     var sel = $('ai-model-select').value;
     return sel === '__custom__' ? $('ai-model-custom').value.trim() : sel;
   }
 
+  function getSelectedAiStudioModel() {
+    var sel = $('ai-studio-model-select').value;
+    return sel === '__custom__' ? $('ai-studio-model-custom').value.trim() : sel;
+  }
+
+  function formatSecretStatus(hasVal, hint, source) {
+    if (!hasVal) return 'Not set';
+    if (source === 'env') return 'From env (' + hint + ')';
+    return 'Saved (' + hint + ')';
+  }
+
   function populateAiSettingsForm() {
     var s = state.aiSettings || {};
     state.clearGeminiKey = false;
+    state.clearAiStudioUrl = false;
+    state.clearAiStudioKey = false;
     $('ai-global-enabled').checked = Boolean(s.globalEnabled);
+    switchAiProviderTab(s.aiProvider || 'gemini');
+
     $('ai-gemini-key').value = '';
-    $('ai-gemini-status').textContent = s.hasGeminiKey ? 'Saved (' + s.geminiKeyHint + ')' : 'Not set';
+    $('ai-gemini-status').textContent = formatSecretStatus(s.hasGeminiKey, s.geminiKeyHint, s.geminiKeySource);
     syncAiModelInputs(s.aiModel || CHAT_MODEL_PRESETS[0]);
     $('ai-thinking-level').value = s.thinkingLevel || 'default';
     $('ai-google-search').checked = Boolean(s.googleSearch);
+
+    $('ai-studio-url').value = s.aiStudioUrl || '';
+    $('ai-studio-url-status').textContent = s.aiStudioUrl
+      ? (s.aiStudioUrlSource === 'env' ? 'From env' : 'Saved')
+      : 'Not set';
+    $('ai-studio-key').value = '';
+    $('ai-studio-key-status').textContent = formatSecretStatus(s.hasAiStudioKey, s.aiStudioKeyHint, s.aiStudioKeySource);
+    syncAiStudioModelInputs(s.aiStudioModel || '');
+    $('ai-studio-timeout').value = s.aiStudioTimeoutSeconds || 180;
+    $('ai-studio-include-system').checked = s.aiStudioIncludeSystemOnFirstTurn !== false;
+    $('ai-studio-seed-history').checked = s.aiStudioSeedHistoryOnFirstTurn !== false;
+    $('ai-test-run-prompt').checked = false;
+
     $('ai-system-prompt').value = s.systemPrompt || '';
-    $('ai-context-msgs').value = s.contextMessages || 14;
+    $('ai-context-msgs').value = s.contextMessages || 20;
     $('ai-cooldown').value = s.cooldownSeconds || 2;
     var resEl = $('ai-test-result');
     resEl.classList.add('hidden');
@@ -1114,8 +1244,13 @@
       updateChatModeToggle(state.activeChat);
       renderChats();
       if (res.data.mode === 'ai') {
-        if (!res.data.hasGeminiKey) {
-          showToast('AI mode saved — add your Gemini API key in AI Settings.', true);
+        if (res.data.aiContext && state.activeChat) state.activeChat.aiContext = res.data.aiContext;
+        updateAiStatusBanner(state.activeChat);
+        if (!res.data.hasActiveProviderConfig) {
+          var missMsg = res.data.aiProvider === 'aistudio'
+            ? 'AI mode saved — configure your AI Studio API Server URL in AI Settings.'
+            : 'AI mode saved — add your Gemini API key in AI Settings.';
+          showToast(missMsg, true);
         } else if (!res.data.globalEnabled) {
           showToast('AI mode saved — turn on Master Switch in AI Settings to activate.');
         } else {
@@ -1318,6 +1453,23 @@
 
   // Wire AI Settings events
   $('ai-settings-btn').addEventListener('click', openAiSettings);
+  $('ai-tab-gemini').addEventListener('click', function () { switchAiProviderTab('gemini'); });
+  $('ai-tab-aistudio').addEventListener('click', function () { switchAiProviderTab('aistudio'); });
+
+  $('ai-banner-reset').addEventListener('click', function () {
+    if (!state.activeJid) return;
+    var btn = $('ai-banner-reset');
+    btn.disabled = true;
+    apiFetch('chats/ai-reset', { method: 'POST', body: { jid: state.activeJid, scope: 'all' } }).then(function (res) {
+      if (!res.ok) { showToast(res.error || 'Could not reset AI context.', true); return; }
+      if (state.activeChat) state.activeChat.aiContext = res.data.aiContext;
+      if (res.data && res.data.revision) state.revision = res.data.revision;
+      updateAiStatusBanner(state.activeChat);
+      showToast('AI context reset. Next message starts a fresh thread.');
+    }).catch(function () {
+      showToast('Network error while resetting AI context.', true);
+    }).finally(function () { btn.disabled = false; });
+  });
 
   $('ai-banner-action').addEventListener('click', function () {
     var action = $('ai-banner-action').getAttribute('data-action');
@@ -1341,34 +1493,82 @@
     if (isCustom) $('ai-model-custom').focus();
   });
 
+  $('ai-studio-model-select').addEventListener('change', function (e) {
+    var isCustom = e.target.value === '__custom__';
+    $('ai-studio-model-custom').classList.toggle('hidden', !isCustom);
+    if (isCustom) $('ai-studio-model-custom').focus();
+  });
+
   $('ai-gemini-clear-btn').addEventListener('click', function () {
     state.clearGeminiKey = true;
     $('ai-gemini-key').value = '';
     $('ai-gemini-status').textContent = 'Will be cleared on save';
   });
 
+  $('ai-studio-url-clear-btn').addEventListener('click', function () {
+    state.clearAiStudioUrl = true;
+    $('ai-studio-url').value = '';
+    $('ai-studio-url-status').textContent = 'Will be cleared on save';
+  });
+
+  $('ai-studio-url').addEventListener('input', function () {
+    if ($('ai-studio-url').value.trim()) state.clearAiStudioUrl = false;
+  });
+
+  $('ai-studio-key-clear-btn').addEventListener('click', function () {
+    state.clearAiStudioKey = true;
+    $('ai-studio-key').value = '';
+    $('ai-studio-key-status').textContent = 'Will be cleared on save';
+  });
+
   $('ai-test-btn').addEventListener('click', function () {
     var btn = $('ai-test-btn');
     var resEl = $('ai-test-result');
-    var model = getSelectedAiModel();
-    if (!model) {
-      showToast('Please select or enter a model ID first.', true);
-      return;
-    }
-    btn.disabled = true;
-    btn.textContent = 'Testing...';
-    resEl.classList.remove('hidden', 'alert-info', 'alert-error');
-    resEl.textContent = 'Calling Gemini API (' + model + ')...';
+    var provider = state.aiFormProvider || 'gemini';
+    var isStudio = provider === 'aistudio';
+    var body;
 
-    apiFetch('ai/test', {
-      method: 'POST',
-      body: {
+    if (isStudio) {
+      var studioUrl = $('ai-studio-url').value.trim();
+      var studioModel = getSelectedAiStudioModel();
+      var runPrompt = $('ai-test-run-prompt').checked;
+      btn.disabled = true;
+      btn.textContent = runPrompt ? 'Running job...' : 'Testing...';
+      resEl.classList.remove('hidden', 'alert-info', 'alert-error');
+      resEl.textContent = runPrompt
+        ? 'Checking /health, /api/models, and running async test prompt...'
+        : 'Checking AI Studio server /health and /api/models...';
+      body = {
+        aiProvider: 'aistudio',
+        aiStudioUrl: studioUrl,
+        aiStudioApiKey: $('ai-studio-key').value.trim(),
+        aiStudioModel: studioModel,
+        runPromptTest: runPrompt,
+        prompt: $('ai-test-prompt').value.trim() || 'Hi',
+      };
+    } else {
+      var model = getSelectedAiModel();
+      if (!model) {
+        showToast('Please select or enter a model ID first.', true);
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Testing...';
+      resEl.classList.remove('hidden', 'alert-info', 'alert-error');
+      resEl.textContent = 'Calling Gemini API (' + model + ')...';
+      body = {
+        aiProvider: 'gemini',
         geminiApiKey: $('ai-gemini-key').value.trim(),
         aiModel: model,
         thinkingLevel: $('ai-thinking-level').value,
         googleSearch: $('ai-google-search').checked,
         prompt: $('ai-test-prompt').value.trim() || 'Hi',
-      },
+      };
+    }
+
+    apiFetch('ai/test', {
+      method: 'POST',
+      body: body,
     }).then(function (res) {
       if (res.settings) {
         state.aiSettings = res.settings;
@@ -1381,37 +1581,54 @@
         return;
       }
       resEl.classList.add('alert-info');
-      resEl.textContent = 'Working (' + res.data.model + ', ' + res.data.latencyMs + ' ms): ' + res.data.reply;
+      var extra = res.data.conversationId ? ' · thread=' + res.data.conversationId : '';
+      resEl.textContent = 'Working (' + res.data.model + ', ' + res.data.latencyMs + ' ms' + extra + '): ' + res.data.reply;
     }).catch(function () {
       resEl.classList.add('alert-error');
       resEl.textContent = 'Network error while calling /api/ai/test.';
     }).finally(function () {
       btn.disabled = false;
-      btn.textContent = 'Test API';
+      btn.textContent = isStudio ? 'Test Server' : 'Test API';
     });
   });
 
   $('ai-settings-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var btn = $('ai-settings-save-btn');
+    var provider = state.aiFormProvider || 'gemini';
     var chosenModel = getSelectedAiModel();
-    if (!chosenModel) {
+    if (provider === 'gemini' && !chosenModel) {
       showToast('Please select or enter a Gemini / Gemma model ID.', true);
+      return;
+    }
+    var studioUrl = $('ai-studio-url').value.trim();
+    if (provider === 'aistudio' && !studioUrl && !(state.aiSettings && state.aiSettings.aiStudioUrl && !state.clearAiStudioUrl)) {
+      showToast('Enter your AI Studio API Server URL first.', true);
       return;
     }
     btn.disabled = true;
     var payload = {
       globalEnabled: $('ai-global-enabled').checked,
-      aiModel: chosenModel,
+      aiProvider: provider,
       thinkingLevel: $('ai-thinking-level').value,
       googleSearch: $('ai-google-search').checked,
+      aiStudioModel: getSelectedAiStudioModel(),
+      aiStudioIncludeSystemOnFirstTurn: $('ai-studio-include-system').checked,
+      aiStudioSeedHistoryOnFirstTurn: $('ai-studio-seed-history').checked,
+      aiStudioTimeoutSeconds: Number($('ai-studio-timeout').value || 180),
       systemPrompt: $('ai-system-prompt').value,
-      contextMessages: Number($('ai-context-msgs').value || 14),
+      contextMessages: Number($('ai-context-msgs').value || 20),
       cooldownSeconds: Number($('ai-cooldown').value || 2),
       clearGeminiKey: state.clearGeminiKey,
+      clearAiStudioUrl: state.clearAiStudioUrl,
+      clearAiStudioKey: state.clearAiStudioKey,
     };
+    if (chosenModel) payload.aiModel = chosenModel;
     var gKey = $('ai-gemini-key').value.trim();
     if (gKey) { payload.geminiApiKey = gKey; payload.clearGeminiKey = false; }
+    if (studioUrl) { payload.aiStudioUrl = studioUrl; payload.clearAiStudioUrl = false; }
+    var sKey = $('ai-studio-key').value.trim();
+    if (sKey) { payload.aiStudioApiKey = sKey; payload.clearAiStudioKey = false; }
 
     apiFetch('ai/settings', { method: 'POST', body: payload }).then(function (res) {
       if (!res.ok) { showToast(res.error || 'Could not save settings.', true); return; }

@@ -314,12 +314,22 @@ const bridge = new WhatsAppBridge({
       bridge.store.bumpRevision();
       return;
     }
+    if (record.edited) {
+      return;
+    }
     await aiService.handleIncomingForAutoReply({
       jid,
       record,
       getHistory: (targetJid) => bridge.store.loadMessages(targetJid),
+      getChatContext: (targetJid) => bridge.store.getChatAiContext(targetJid),
+      updateChatContext: (targetJid, patch) => bridge.store.updateChatAiStudioState(targetJid, patch),
+      ensureGeminiSessionId: (targetJid) => bridge.store.ensureChatGeminiSessionId(targetJid),
+      isChatEnabled: (targetJid) => bridge.store.getChatAiMode(targetJid) === 'ai',
       sendReply: async (targetJid, text, quotedId) => {
         await bridge.sendMessage({ to: targetJid, text, quotedId });
+      },
+      sendMedia: async (targetJid, buffer, fileName, mimetype, caption, quotedId) => {
+        await bridge.sendMedia({ to: targetJid, buffer, fileName, mimetype, caption, quotedId });
       },
       onEvent: () => bridge.store.bumpRevision(),
     });
@@ -631,18 +641,56 @@ api.post('/chats/mode', (req, res) => {
   try {
     const saved = bridge.store.setChatAiMode(jid, mode);
     const pub = aiService.getPublicSettings();
+    const resolvedJid = bridge.store.resolveJid(jid);
+    if (saved === 'ai' && pub.aiProvider === 'gemini') {
+      bridge.store.ensureChatGeminiSessionId(resolvedJid);
+    }
     return res.json({
       ok: true,
       data: {
-        jid: bridge.store.resolveJid(jid),
+        jid: resolvedJid,
         mode: saved,
+        aiProvider: pub.aiProvider,
         globalEnabled: pub.globalEnabled,
         hasGeminiKey: pub.hasGeminiKey,
+        hasActiveProviderConfig: pub.hasActiveProviderConfig,
+        aiContext: bridge.store.getMessages(resolvedJid, { limit: 1 }).chat.aiContext,
         revision: bridge.store.revision,
       },
     });
   } catch (err) {
     return res.status(400).json({ ok: false, error: err.message || 'Could not update chat mode.' });
+  }
+});
+
+api.post('/chats/ai-reset', (req, res) => {
+  const jid = String(req.body?.jid || '').trim();
+  const scopeRaw = String(req.body?.scope || 'all').trim().toLowerCase();
+  const scope = ['all', 'gemini', 'aistudio'].includes(scopeRaw) ? scopeRaw : 'all';
+  if (!jid) {
+    return res.status(400).json({ ok: false, error: 'Missing jid.' });
+  }
+  try {
+    const resolvedJid = bridge.store.resolveJid(jid);
+    aiService.clearChatContextRuntime(resolvedJid);
+    const aiContext = bridge.store.resetChatAiContext(resolvedJid, { scope });
+    aiService.recordActivity({
+      status: 'skipped',
+      jid: resolvedJid,
+      detail: `AI context reset (${scope}). Next message starts a fresh thread.`,
+    });
+    bridge.store.bumpRevision();
+    return res.json({
+      ok: true,
+      data: {
+        jid: resolvedJid,
+        scope,
+        aiContext,
+        revision: bridge.store.revision,
+      },
+    });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err.message || 'Could not reset AI context.' });
   }
 });
 
@@ -716,10 +764,15 @@ api.post('/ai/settings', async (req, res) => {
 api.post('/ai/test', async (req, res) => {
   try {
     const result = await aiService.testConnection({
+      provider: typeof req.body?.aiProvider === 'string' ? req.body.aiProvider : undefined,
       apiKey: typeof req.body?.geminiApiKey === 'string' ? req.body.geminiApiKey : '',
       model: typeof req.body?.aiModel === 'string' ? req.body.aiModel : '',
       thinkingLevel: typeof req.body?.thinkingLevel === 'string' ? req.body.thinkingLevel : undefined,
       googleSearch: typeof req.body?.googleSearch === 'boolean' ? req.body.googleSearch : undefined,
+      aiStudioUrl: typeof req.body?.aiStudioUrl === 'string' ? req.body.aiStudioUrl : '',
+      aiStudioApiKey: typeof req.body?.aiStudioApiKey === 'string' ? req.body.aiStudioApiKey : '',
+      aiStudioModel: typeof req.body?.aiStudioModel === 'string' ? req.body.aiStudioModel : '',
+      runPromptTest: req.body?.runPromptTest === true,
       prompt: typeof req.body?.prompt === 'string' ? req.body.prompt : 'Hi',
     });
     res.json({ ok: true, data: result, settings: aiService.getPublicSettings() });
@@ -727,7 +780,7 @@ api.post('/ai/test', async (req, res) => {
     const code = Number(err?.statusCode) || 502;
     res.status(code).json({
       ok: false,
-      error: err?.message || 'Gemini API test failed.',
+      error: err?.message || 'AI test failed.',
       settings: aiService.getPublicSettings(),
     });
   }
@@ -735,9 +788,14 @@ api.post('/ai/test', async (req, res) => {
 
 app.use('/api', api);
 
-app.use((err, _req, res, _next) => {
+app.use((err, req, res, _next) => {
   if (err?.type === 'entity.too.large') {
-    return res.status(413).json({ ok: false, error: 'File exceeds 25 MB limit' });
+    const reqUrl = String(req?.originalUrl || req?.path || '');
+    const isMediaUpload = reqUrl.startsWith('/api/messages/send-media');
+    return res.status(413).json({
+      ok: false,
+      error: isMediaUpload ? 'File exceeds 25 MB limit' : 'Request body is too large (max 64 KB).',
+    });
   }
   if (err?.type === 'entity.parse.failed') {
     return res.status(400).json({ ok: false, error: 'Invalid JSON body' });

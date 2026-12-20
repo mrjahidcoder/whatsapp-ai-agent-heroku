@@ -1173,6 +1173,15 @@ select.select-input:focus {
   border-top: 1px solid var(--border);
   background: var(--bg-deep);
 }
+.ai-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ai-provider-tabs {
+  margin-bottom: 6px;
+}
 .ai-status-banner.warn { background: var(--warn-soft); color: #ffd996; }
 .ai-status-banner.error { background: var(--danger-soft); color: #ff9ba6; }
 .ai-status-banner.ok { background: var(--accent-soft); color: #7ef2d4; }

@@ -194,7 +194,10 @@
 
       <div id="ai-status-banner" class="ai-status-banner hidden" role="status">
         <span id="ai-banner-text"></span>
-        <button type="button" class="link-btn" id="ai-banner-action"></button>
+        <div class="ai-banner-actions">
+          <button type="button" class="link-btn" id="ai-banner-reset" title="Reset AI conversation context for this chat">Reset Context</button>
+          <button type="button" class="link-btn" id="ai-banner-action"></button>
+        </div>
       </div>
 
       <div class="composer-wrap">
@@ -300,14 +303,23 @@
       </label>
 
       <div class="settings-section">
-        <h4>Chat Auto-Reply (Google Gemini API)</h4>
+        <h4>AI Provider</h4>
+        <div class="tabs ai-provider-tabs" role="tablist" aria-label="AI Provider">
+          <button type="button" class="tab-btn active" id="ai-tab-gemini" role="tab" aria-selected="true" data-provider="gemini">Google Gemini API</button>
+          <button type="button" class="tab-btn" id="ai-tab-aistudio" role="tab" aria-selected="false" data-provider="aistudio">AI Studio API Server</button>
+        </div>
+        <div class="hint" id="ai-provider-hint">Uses your official Google AI Studio REST API key with full multi-turn chat history per contact.</div>
+      </div>
+
+      <div class="settings-section" id="ai-panel-gemini">
+        <h4>Google Gemini API</h4>
         <div class="field-block">
           <label class="field-label" for="ai-gemini-key">Gemini API Key (Google AI Studio) <span id="ai-gemini-status" class="key-status"></span></label>
           <div class="key-row">
             <input type="password" class="text-input" id="ai-gemini-key" placeholder="AIza... (leave blank to keep saved)">
             <button type="button" class="btn btn-secondary" id="ai-gemini-clear-btn">Clear</button>
           </div>
-          <div class="hint">Stored server-side only (PostgreSQL on Heroku, never exposed back to the browser). Auto-reply only answers incoming messages sent by the other person.</div>
+          <div class="hint">Stored server-side only (PostgreSQL on Heroku, never exposed back to the browser). Keeps multi-turn context per 1-on-1 chat.</div>
         </div>
         <div class="form-row-2 field-block">
           <div>
@@ -339,14 +351,72 @@
             <span>Let supported Gemini / Gemma 4 models search the web for up-to-date answers.</span>
           </div>
         </label>
+      </div>
+
+      <div class="settings-section hidden" id="ai-panel-aistudio">
+        <h4>AI Studio API Server (Custom Webhook / Self-Hosted)</h4>
+        <div class="field-block">
+          <label class="field-label" for="ai-studio-url">Server Base URL <span id="ai-studio-url-status" class="key-status"></span></label>
+          <div class="key-row">
+            <input type="url" class="text-input" id="ai-studio-url" placeholder="https://your-aistudio-app.herokuapp.com">
+            <button type="button" class="btn btn-secondary" id="ai-studio-url-clear-btn">Clear</button>
+          </div>
+          <div class="hint">Your deployed <code>ai-studio-api</code> URL (no trailing slash). Uses async <code>/api/chat/start</code> + polling and persists each contact&apos;s <code>conversation_id</code> in PostgreSQL.</div>
+        </div>
+        <div class="field-block">
+          <label class="field-label" for="ai-studio-key">Client API Key (X-API-Key) <span id="ai-studio-key-status" class="key-status"></span></label>
+          <div class="key-row">
+            <input type="password" class="text-input" id="ai-studio-key" placeholder="Leave blank to keep saved (optional if server has no API_KEY)">
+            <button type="button" class="btn btn-secondary" id="ai-studio-key-clear-btn">Clear</button>
+          </div>
+          <div class="hint">Sent server-side only as <code>X-API-Key</code>. Never exposed back to the browser.</div>
+        </div>
+        <div class="form-row-2 field-block">
+          <div>
+            <label class="field-label" for="ai-studio-model-select">Model ID (Optional)</label>
+            <select class="select-input" id="ai-studio-model-select">
+              <option value="">Default (keep active model)</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+              <option value="gemma-4-26b-a4b-it">gemma-4-26b-a4b-it</option>
+              <option value="gemma-4-31b-it">gemma-4-31b-it</option>
+              <option value="__custom__">Custom model ID...</option>
+            </select>
+            <input type="text" class="text-input hidden" id="ai-studio-model-custom" placeholder="e.g. gemini-robotics-er-2-preview" style="margin-top:8px;">
+          </div>
+          <div>
+            <label class="field-label" for="ai-studio-timeout">Job Timeout (seconds)</label>
+            <input type="number" class="text-input" id="ai-studio-timeout" min="30" max="600" value="180">
+          </div>
+        </div>
+        <label class="switch-row field-block">
+          <input type="checkbox" id="ai-studio-include-system" checked>
+          <div>
+            <strong>Send System Prompt on Turn 1</strong>
+            <span>Prepends your System Prompt only when starting a new AI Studio conversation for a contact.</span>
+          </div>
+        </label>
+        <label class="switch-row field-block">
+          <input type="checkbox" id="ai-studio-seed-history" checked>
+          <div>
+            <strong>Seed Recent Chat History on Turn 1</strong>
+            <span>Includes recent WhatsApp messages once on Turn 1 so existing context transfers into the new <code>conversation_id</code>.</span>
+          </div>
+        </label>
+      </div>
+
+      <div class="settings-section">
+        <h4>Conversation &amp; Test</h4>
         <div class="field-block">
           <label class="field-label" for="ai-system-prompt">System Prompt</label>
           <textarea class="textarea-input" id="ai-system-prompt" rows="4" maxlength="6000"></textarea>
         </div>
         <div class="form-row-2 field-block">
           <div>
-            <label class="field-label" for="ai-context-msgs">Context Messages</label>
-            <input type="number" class="text-input" id="ai-context-msgs" min="4" max="30" value="14">
+            <label class="field-label" for="ai-context-msgs">Context Messages (4–100)</label>
+            <input type="number" class="text-input" id="ai-context-msgs" min="4" max="100" value="20">
           </div>
           <div>
             <label class="field-label" for="ai-cooldown">Cooldown (seconds)</label>
@@ -354,7 +424,11 @@
           </div>
         </div>
         <div class="field-block">
-          <label class="field-label" for="ai-test-prompt">Test API Key &amp; Model</label>
+          <label class="field-label" for="ai-test-prompt" id="ai-test-label">Test API Key &amp; Model</label>
+          <label class="checkbox-row hidden" id="ai-test-run-prompt-wrap" style="margin-top:0;margin-bottom:8px;">
+            <input type="checkbox" id="ai-test-run-prompt">
+            <span>Also send a test prompt (starts a new AI Studio chat; unchecked checks <code>/health</code> + <code>/api/models</code> only)</span>
+          </label>
           <div class="key-row">
             <input type="text" class="text-input" id="ai-test-prompt" value="Hi" maxlength="500" placeholder="Short test prompt (e.g. Hi)">
             <button type="button" class="btn btn-secondary" id="ai-test-btn">Test API</button>
