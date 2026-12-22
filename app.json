@@ -71,7 +71,7 @@
       "required": false
     },
     "AI_PROVIDER": {
-      "description": "Optional default AI provider: 'gemini' (official Google Gemini API) or 'aistudio' (custom deployed ai-studio-api server).",
+      "description": "Optional default AI provider: 'gemini' (official Google Gemini API), 'aistudio' (custom deployed ai-studio-api server), or 'metaai' (custom deployed metaai-api server).",
       "value": "gemini",
       "required": false
     },
@@ -90,6 +90,24 @@
     "AISTUDIO_TIMEOUT_SECONDS": {
       "description": "Optional: Max seconds to wait for an async ai-studio-api job (30-600, default 180).",
       "value": "180",
+      "required": false
+    },
+    "METAAI_API_URL": {
+      "description": "Optional: Base URL of your deployed metaai-api Heroku server (e.g. https://your-metaai-app.herokuapp.com). Can also be set in the dashboard AI Settings modal.",
+      "required": false
+    },
+    "METAAI_API_KEY": {
+      "description": "Optional: Client API key (X-API-Key) for your deployed metaai-api server. Can also be set in the dashboard AI Settings modal.",
+      "required": false
+    },
+    "METAAI_MODE": {
+      "description": "Optional: Default Meta AI response mode ('instant' or 'thinking').",
+      "value": "instant",
+      "required": false
+    },
+    "METAAI_TIMEOUT_SECONDS": {
+      "description": "Optional: Max seconds to wait for an async metaai-api job (30-600, default 150).",
+      "value": "150",
       "required": false
     }
   },

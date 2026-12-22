@@ -323,6 +323,7 @@ const bridge = new WhatsAppBridge({
       getHistory: (targetJid) => bridge.store.loadMessages(targetJid),
       getChatContext: (targetJid) => bridge.store.getChatAiContext(targetJid),
       updateChatContext: (targetJid, patch) => bridge.store.updateChatAiStudioState(targetJid, patch),
+      updateMetaAiContext: (targetJid, patch) => bridge.store.updateChatMetaAiState(targetJid, patch),
       ensureGeminiSessionId: (targetJid) => bridge.store.ensureChatGeminiSessionId(targetJid),
       isChatEnabled: (targetJid) => bridge.store.getChatAiMode(targetJid) === 'ai',
       sendReply: async (targetJid, text, quotedId) => {
@@ -666,7 +667,7 @@ api.post('/chats/mode', (req, res) => {
 api.post('/chats/ai-reset', (req, res) => {
   const jid = String(req.body?.jid || '').trim();
   const scopeRaw = String(req.body?.scope || 'all').trim().toLowerCase();
-  const scope = ['all', 'gemini', 'aistudio'].includes(scopeRaw) ? scopeRaw : 'all';
+  const scope = ['all', 'gemini', 'aistudio', 'metaai'].includes(scopeRaw) ? scopeRaw : 'all';
   if (!jid) {
     return res.status(400).json({ ok: false, error: 'Missing jid.' });
   }
@@ -772,6 +773,9 @@ api.post('/ai/test', async (req, res) => {
       aiStudioUrl: typeof req.body?.aiStudioUrl === 'string' ? req.body.aiStudioUrl : '',
       aiStudioApiKey: typeof req.body?.aiStudioApiKey === 'string' ? req.body.aiStudioApiKey : '',
       aiStudioModel: typeof req.body?.aiStudioModel === 'string' ? req.body.aiStudioModel : '',
+      metaAiUrl: typeof req.body?.metaAiUrl === 'string' ? req.body.metaAiUrl : '',
+      metaAiApiKey: typeof req.body?.metaAiApiKey === 'string' ? req.body.metaAiApiKey : '',
+      metaAiMode: typeof req.body?.metaAiMode === 'string' ? req.body.metaAiMode : '',
       runPromptTest: req.body?.runPromptTest === true,
       prompt: typeof req.body?.prompt === 'string' ? req.body.prompt : 'Hi',
     });
@@ -781,6 +785,24 @@ api.post('/ai/test', async (req, res) => {
     res.status(code).json({
       ok: false,
       error: err?.message || 'AI test failed.',
+      settings: aiService.getPublicSettings(),
+    });
+  }
+});
+
+api.post('/ai/metaai-cookies', async (req, res) => {
+  try {
+    const data = await aiService.updateMetaAiRemoteCookies({
+      metaAiUrl: typeof req.body?.metaAiUrl === 'string' ? req.body.metaAiUrl : '',
+      metaAiApiKey: typeof req.body?.metaAiApiKey === 'string' ? req.body.metaAiApiKey : '',
+      cookiesRaw: typeof req.body?.cookiesRaw === 'string' ? req.body.cookiesRaw : '',
+    });
+    res.json({ ok: true, data, settings: aiService.getPublicSettings() });
+  } catch (err) {
+    const code = Number(err?.statusCode) || 400;
+    res.status(code).json({
+      ok: false,
+      error: err?.message || 'Failed updating Meta AI server cookies.',
       settings: aiService.getPublicSettings(),
     });
   }

@@ -306,7 +306,8 @@
         <h4>AI Provider</h4>
         <div class="tabs ai-provider-tabs" role="tablist" aria-label="AI Provider">
           <button type="button" class="tab-btn active" id="ai-tab-gemini" role="tab" aria-selected="true" data-provider="gemini">Google Gemini API</button>
-          <button type="button" class="tab-btn" id="ai-tab-aistudio" role="tab" aria-selected="false" data-provider="aistudio">AI Studio API Server</button>
+          <button type="button" class="tab-btn" id="ai-tab-aistudio" role="tab" aria-selected="false" data-provider="aistudio">AI Studio API</button>
+          <button type="button" class="tab-btn" id="ai-tab-metaai" role="tab" aria-selected="false" data-provider="metaai">Meta AI API</button>
         </div>
         <div class="hint" id="ai-provider-hint">Uses your official Google AI Studio REST API key with full multi-turn chat history per contact.</div>
       </div>
@@ -407,6 +408,63 @@
         </label>
       </div>
 
+      <div class="settings-section hidden" id="ai-panel-metaai">
+        <h4>Meta AI API Server (Self-Hosted / Heroku)</h4>
+        <div class="field-block">
+          <label class="field-label" for="ai-metaai-url">Meta AI Server Base URL <span id="ai-metaai-url-status" class="key-status"></span></label>
+          <div class="key-row">
+            <input type="url" class="text-input" id="ai-metaai-url" placeholder="https://your-metaai-app.herokuapp.com">
+            <button type="button" class="btn btn-secondary" id="ai-metaai-url-clear-btn">Clear</button>
+          </div>
+          <div class="hint">Your deployed <code>metaai-api</code> URL (no trailing slash). Uses async <code>/api/chat/start</code> + polling, persists each contact&apos;s Meta AI <code>conversation_id</code> in PostgreSQL, and forwards generated images to WhatsApp.</div>
+        </div>
+        <div class="field-block">
+          <label class="field-label" for="ai-metaai-key">Client API Key (X-API-Key) <span id="ai-metaai-key-status" class="key-status"></span></label>
+          <div class="key-row">
+            <input type="password" class="text-input" id="ai-metaai-key" placeholder="Leave blank to keep saved (optional if server has no API_KEY)">
+            <button type="button" class="btn btn-secondary" id="ai-metaai-key-clear-btn">Clear</button>
+          </div>
+          <div class="hint">Sent server-side only as <code>X-API-Key</code>. Never exposed back to the browser.</div>
+        </div>
+        <div class="form-row-2 field-block">
+          <div>
+            <label class="field-label" for="ai-metaai-mode">Response Mode</label>
+            <select class="select-input" id="ai-metaai-mode">
+              <option value="instant">Instant (fastest)</option>
+              <option value="thinking">Thinking (deeper reasoning)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="ai-metaai-timeout">Job Timeout (seconds)</label>
+            <input type="number" class="text-input" id="ai-metaai-timeout" min="30" max="600" value="150">
+          </div>
+        </div>
+        <label class="switch-row field-block">
+          <input type="checkbox" id="ai-metaai-include-system" checked>
+          <div>
+            <strong>Send System Prompt on Turn 1</strong>
+            <span>Prepends your System Prompt only when starting a new Meta AI conversation for a contact.</span>
+          </div>
+        </label>
+        <label class="switch-row field-block">
+          <input type="checkbox" id="ai-metaai-seed-history" checked>
+          <div>
+            <strong>Seed Recent Chat History on Turn 1</strong>
+            <span>Includes recent WhatsApp messages once on Turn 1 so existing context transfers into the new Meta AI thread.</span>
+          </div>
+        </label>
+        <details class="field-block metaai-cookies-box">
+          <summary>Update Remote Meta AI Cookies (Cookie-Editor JSON)</summary>
+          <div class="field-block">
+            <textarea class="textarea-input" id="ai-metaai-cookies-input" rows="4" placeholder='Paste Cookie-Editor JSON array [{"domain":".meta.ai","name":"datr",...}] or Cookie header string'></textarea>
+            <div class="key-row" style="margin-top:8px;">
+              <button type="button" class="btn btn-secondary" id="ai-metaai-cookies-push-btn">Push Cookies to Meta AI Server</button>
+            </div>
+            <div id="ai-metaai-cookies-result" class="alert hidden" style="margin-top:8px;margin-bottom:0;"></div>
+          </div>
+        </details>
+      </div>
+
       <div class="settings-section">
         <h4>Conversation &amp; Test</h4>
         <div class="field-block">
@@ -427,7 +485,7 @@
           <label class="field-label" for="ai-test-prompt" id="ai-test-label">Test API Key &amp; Model</label>
           <label class="checkbox-row hidden" id="ai-test-run-prompt-wrap" style="margin-top:0;margin-bottom:8px;">
             <input type="checkbox" id="ai-test-run-prompt">
-            <span>Also send a test prompt (starts a new AI Studio chat; unchecked checks <code>/health</code> + <code>/api/models</code> only)</span>
+            <span id="ai-test-run-prompt-label">Also send a test prompt (starts a new chat; unchecked checks <code>/health</code> + <code>/api/models</code> only)</span>
           </label>
           <div class="key-row">
             <input type="text" class="text-input" id="ai-test-prompt" value="Hi" maxlength="500" placeholder="Short test prompt (e.g. Hi)">

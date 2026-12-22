@@ -7,7 +7,7 @@ const MAX_ACTIVITY_ENTRIES = 20;
 const MAX_PENDING_PER_CHAT = 10;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const ALLOWED_THINKING_LEVELS = new Set(['default', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
-const ALLOWED_PROVIDERS = new Set(['gemini', 'aistudio']);
+const ALLOWED_PROVIDERS = new Set(['gemini', 'aistudio', 'metaai']);
 
 export const DEFAULT_CHAT_MODELS = [
   'gemini-3.5-flash-lite',
@@ -23,6 +23,7 @@ export const DEFAULT_AISTUDIO_MODELS = [
   'gemma-4-26b-a4b-it',
   'gemma-4-31b-it',
 ];
+export const DEFAULT_METAAI_MODES = ['instant', 'thinking'];
 export const DEFAULT_CHAT_MODEL = DEFAULT_CHAT_MODELS[0];
 
 export const DEFAULT_SYSTEM_PROMPT =
@@ -86,7 +87,7 @@ export function extractConversationId(candidateId, candidateUrl) {
     return candidateId.trim();
   }
   if (typeof candidateUrl === 'string' && candidateUrl.trim()) {
-    const match = candidateUrl.match(/\/prompts\/([A-Za-z0-9_-]+)/);
+    const match = candidateUrl.match(/\/(?:prompts?|c)\/([A-Za-z0-9_-]+)/);
     if (match && match[1] && isValidConversationId(match[1])) {
       return match[1];
     }
@@ -98,8 +99,18 @@ function normalizeProvider(raw, fallback = 'gemini') {
   if (typeof raw !== 'string') return fallback;
   const v = raw.trim().toLowerCase();
   if (v === 'ai-studio' || v === 'ai_studio' || v === 'custom' || v === 'aistudio') return 'aistudio';
+  if (v === 'metaai' || v === 'meta-ai' || v === 'meta_ai' || v === 'meta') return 'metaai';
   if (v === 'gemini') return 'gemini';
   return ALLOWED_PROVIDERS.has(v) ? v : fallback;
+}
+
+function normalizeMetaAiMode(raw, fallback = 'instant') {
+  if (typeof raw !== 'string') return fallback;
+  const v = raw.trim().toLowerCase();
+  if (!v) return fallback;
+  if (v.includes('think') || v.includes('reason') || v === 'deep') return 'thinking';
+  if (v === 'instant' || v === 'fast' || v === 'default') return 'instant';
+  return fallback;
 }
 
 function normalizeThinkingLevel(raw, fallback = 'default') {
@@ -302,9 +313,11 @@ export class AIService {
     this.activity = []; // newest first, never stores message text or API keys
     this.lastError = null;
 
-    // Single-worker serialization for ai-studio-api (prevents concurrent tab collisions)
+    // Single-worker serialization for ai-studio-api & metaai-api (prevents concurrent tab collisions)
     this.aiStudioQueue = Promise.resolve();
     this.lastCustomActiveJid = null;
+    this.metaAiQueue = Promise.resolve();
+    this.lastMetaAiActiveJid = null;
 
     this.settings = this.db ? this.envDefaults() : this.loadSettings();
   }
@@ -313,7 +326,9 @@ export class AIService {
     const activeProvider = provider || this.settings?.aiProvider || 'gemini';
     const defaultModel = activeProvider === 'aistudio'
       ? (this.settings?.aiStudioModel || 'active')
-      : (this.settings?.aiModel || DEFAULT_CHAT_MODEL);
+      : (activeProvider === 'metaai'
+        ? (this.settings?.metaAiMode || 'instant')
+        : (this.settings?.aiModel || DEFAULT_CHAT_MODEL));
     const entry = {
       at: Date.now(),
       status: String(status || 'info'),
@@ -346,13 +361,20 @@ export class AIService {
   envDefaults() {
     const envStudioUrl = normalizeServerUrl(this.env.AISTUDIO_API_URL || '');
     const envStudioKey = String(this.env.AISTUDIO_API_KEY || '').trim();
+    const envMetaUrl = normalizeServerUrl(this.env.METAAI_API_URL || '');
+    const envMetaKey = String(this.env.METAAI_API_KEY || '').trim();
+    const hasEnvGemini = Boolean(String(this.env.GEMINI_API_KEY || '').trim());
     const envProvider = this.env.AI_PROVIDER
       ? normalizeProvider(this.env.AI_PROVIDER, 'gemini')
-      : (envStudioUrl && !String(this.env.GEMINI_API_KEY || '').trim() ? 'aistudio' : 'gemini');
+      : (hasEnvGemini ? 'gemini' : (envStudioUrl ? 'aistudio' : (envMetaUrl ? 'metaai' : 'gemini')));
     const timeoutRaw = Number(this.env.AISTUDIO_TIMEOUT_SECONDS || 180);
     const aiStudioTimeoutSeconds = Number.isFinite(timeoutRaw)
       ? Math.max(30, Math.min(600, Math.round(timeoutRaw)))
       : 180;
+    const metaTimeoutRaw = Number(this.env.METAAI_TIMEOUT_SECONDS || 150);
+    const metaAiTimeoutSeconds = Number.isFinite(metaTimeoutRaw)
+      ? Math.max(30, Math.min(600, Math.round(metaTimeoutRaw)))
+      : 150;
 
     return {
       globalEnabled: false,
@@ -373,6 +395,16 @@ export class AIService {
       aiStudioIncludeSystemOnFirstTurn: true,
       aiStudioSeedHistoryOnFirstTurn: true,
       aiStudioTimeoutSeconds,
+      metaAiUrl: envMetaUrl,
+      metaAiUrlFromUi: false,
+      metaAiUrlCleared: false,
+      metaAiApiKey: envMetaKey,
+      metaAiKeyFromUi: false,
+      metaAiKeyCleared: false,
+      metaAiMode: normalizeMetaAiMode(this.env.METAAI_MODE || 'instant', 'instant'),
+      metaAiIncludeSystemOnFirstTurn: true,
+      metaAiSeedHistoryOnFirstTurn: true,
+      metaAiTimeoutSeconds,
       systemPrompt: String(this.env.AI_SYSTEM_PROMPT || DEFAULT_SYSTEM_PROMPT).trim() || DEFAULT_SYSTEM_PROMPT,
       contextMessages: 20,
       cooldownSeconds: 2,
@@ -422,6 +454,30 @@ export class AIService {
       ? Math.max(30, Math.min(600, Math.round(timeoutNum)))
       : base.aiStudioTimeoutSeconds;
 
+    const savedMetaUrlRaw = typeof saved.metaAiUrl === 'string' ? saved.metaAiUrl.trim() : '';
+    const savedMetaUrl = normalizeServerUrl(savedMetaUrlRaw);
+    const metaAiUrlCleared = Boolean(saved.metaAiUrlCleared);
+    const metaAiUrlFromUi = saved.metaAiUrlFromUi !== undefined
+      ? Boolean(saved.metaAiUrlFromUi)
+      : Boolean(savedMetaUrl && savedMetaUrl !== base.metaAiUrl);
+    const metaAiUrl = metaAiUrlCleared
+      ? ''
+      : (metaAiUrlFromUi && savedMetaUrl ? savedMetaUrl : base.metaAiUrl);
+
+    const savedMetaKey = typeof saved.metaAiApiKey === 'string' ? saved.metaAiApiKey.trim() : '';
+    const metaAiKeyCleared = Boolean(saved.metaAiKeyCleared);
+    const metaAiKeyFromUi = saved.metaAiKeyFromUi !== undefined
+      ? Boolean(saved.metaAiKeyFromUi)
+      : Boolean(savedMetaKey && savedMetaKey !== base.metaAiApiKey);
+    const metaAiApiKey = metaAiKeyCleared
+      ? ''
+      : (metaAiKeyFromUi && savedMetaKey ? savedMetaKey : base.metaAiApiKey);
+
+    const metaTimeoutNum = Number(saved.metaAiTimeoutSeconds);
+    const metaAiTimeoutSeconds = Number.isFinite(metaTimeoutNum) && metaTimeoutNum > 0
+      ? Math.max(30, Math.min(600, Math.round(metaTimeoutNum)))
+      : base.metaAiTimeoutSeconds;
+
     return {
       globalEnabled: Boolean(saved.globalEnabled),
       aiProvider: normalizeProvider(saved.aiProvider, base.aiProvider),
@@ -445,6 +501,20 @@ export class AIService {
         ? saved.aiStudioSeedHistoryOnFirstTurn
         : base.aiStudioSeedHistoryOnFirstTurn,
       aiStudioTimeoutSeconds,
+      metaAiUrl,
+      metaAiUrlFromUi: metaAiUrlFromUi && Boolean(metaAiUrl),
+      metaAiUrlCleared,
+      metaAiApiKey,
+      metaAiKeyFromUi: metaAiKeyFromUi && Boolean(metaAiApiKey),
+      metaAiKeyCleared,
+      metaAiMode: normalizeMetaAiMode(saved.metaAiMode, base.metaAiMode),
+      metaAiIncludeSystemOnFirstTurn: typeof saved.metaAiIncludeSystemOnFirstTurn === 'boolean'
+        ? saved.metaAiIncludeSystemOnFirstTurn
+        : base.metaAiIncludeSystemOnFirstTurn,
+      metaAiSeedHistoryOnFirstTurn: typeof saved.metaAiSeedHistoryOnFirstTurn === 'boolean'
+        ? saved.metaAiSeedHistoryOnFirstTurn
+        : base.metaAiSeedHistoryOnFirstTurn,
+      metaAiTimeoutSeconds,
       systemPrompt: typeof saved.systemPrompt === 'string' && saved.systemPrompt.trim()
         ? saved.systemPrompt.trim().slice(0, 6000)
         : base.systemPrompt,
@@ -474,6 +544,16 @@ export class AIService {
       aiStudioIncludeSystemOnFirstTurn: Boolean(settings.aiStudioIncludeSystemOnFirstTurn),
       aiStudioSeedHistoryOnFirstTurn: Boolean(settings.aiStudioSeedHistoryOnFirstTurn),
       aiStudioTimeoutSeconds: settings.aiStudioTimeoutSeconds,
+      metaAiUrl: settings.metaAiUrlFromUi ? settings.metaAiUrl : '',
+      metaAiUrlFromUi: Boolean(settings.metaAiUrlFromUi && settings.metaAiUrl),
+      metaAiUrlCleared: Boolean(settings.metaAiUrlCleared),
+      metaAiApiKey: settings.metaAiKeyFromUi ? settings.metaAiApiKey : '',
+      metaAiKeyFromUi: Boolean(settings.metaAiKeyFromUi && settings.metaAiApiKey),
+      metaAiKeyCleared: Boolean(settings.metaAiKeyCleared),
+      metaAiMode: normalizeMetaAiMode(settings.metaAiMode, 'instant'),
+      metaAiIncludeSystemOnFirstTurn: Boolean(settings.metaAiIncludeSystemOnFirstTurn),
+      metaAiSeedHistoryOnFirstTurn: Boolean(settings.metaAiSeedHistoryOnFirstTurn),
+      metaAiTimeoutSeconds: settings.metaAiTimeoutSeconds,
       systemPrompt: settings.systemPrompt,
       contextMessages: settings.contextMessages,
       cooldownSeconds: settings.cooldownSeconds,
@@ -507,6 +587,9 @@ export class AIService {
     if (settings.aiProvider === 'aistudio') {
       return Boolean(normalizeServerUrl(settings.aiStudioUrl));
     }
+    if (settings.aiProvider === 'metaai') {
+      return Boolean(normalizeServerUrl(settings.metaAiUrl));
+    }
     return Boolean(settings.geminiApiKey);
   }
 
@@ -532,6 +615,16 @@ export class AIService {
       aiStudioIncludeSystemOnFirstTurn: Boolean(s.aiStudioIncludeSystemOnFirstTurn),
       aiStudioSeedHistoryOnFirstTurn: Boolean(s.aiStudioSeedHistoryOnFirstTurn),
       aiStudioTimeoutSeconds: s.aiStudioTimeoutSeconds,
+      metaAiUrl: s.metaAiUrl || '',
+      metaAiUrlSource: s.metaAiUrlCleared ? 'cleared' : (s.metaAiUrlFromUi ? 'ui' : (s.metaAiUrl ? 'env' : 'none')),
+      hasMetaAiKey: Boolean(s.metaAiApiKey),
+      metaAiKeyHint: maskSecret(s.metaAiApiKey),
+      metaAiKeySource: s.metaAiKeyCleared ? 'cleared' : (s.metaAiKeyFromUi ? 'ui' : (s.metaAiApiKey ? 'env' : 'none')),
+      metaAiMode: s.metaAiMode || 'instant',
+      metaAiModePresets: DEFAULT_METAAI_MODES,
+      metaAiIncludeSystemOnFirstTurn: Boolean(s.metaAiIncludeSystemOnFirstTurn),
+      metaAiSeedHistoryOnFirstTurn: Boolean(s.metaAiSeedHistoryOnFirstTurn),
+      metaAiTimeoutSeconds: s.metaAiTimeoutSeconds,
       hasActiveProviderConfig: this.hasActiveProviderConfig(s),
       systemPrompt: s.systemPrompt,
       contextMessages: s.contextMessages,
@@ -630,6 +723,56 @@ export class AIService {
         : next.aiStudioTimeoutSeconds;
     }
 
+    // Meta AI API server settings
+    if (patch.clearMetaAiUrl === true) {
+      next.metaAiUrl = '';
+      next.metaAiUrlFromUi = false;
+      next.metaAiUrlCleared = true;
+    } else if (typeof patch.metaAiUrl === 'string') {
+      const rawUrl = patch.metaAiUrl.trim();
+      if (!rawUrl) {
+        if (next.metaAiUrlFromUi) {
+          next.metaAiUrl = base.metaAiUrl;
+          next.metaAiUrlFromUi = false;
+          next.metaAiUrlCleared = false;
+        }
+      } else {
+        const normalizedUrl = normalizeServerUrl(rawUrl);
+        if (!normalizedUrl) {
+          throw new Error('Meta AI Server URL must be a valid http:// or https:// URL without embedded credentials.');
+        }
+        next.metaAiUrl = normalizedUrl;
+        next.metaAiUrlFromUi = true;
+        next.metaAiUrlCleared = false;
+      }
+    }
+
+    if (patch.clearMetaAiKey === true) {
+      next.metaAiApiKey = '';
+      next.metaAiKeyFromUi = false;
+      next.metaAiKeyCleared = true;
+    } else if (typeof patch.metaAiApiKey === 'string' && patch.metaAiApiKey.trim()) {
+      next.metaAiApiKey = patch.metaAiApiKey.trim().slice(0, 512);
+      next.metaAiKeyFromUi = true;
+      next.metaAiKeyCleared = false;
+    }
+
+    if (typeof patch.metaAiMode === 'string') {
+      next.metaAiMode = normalizeMetaAiMode(patch.metaAiMode, next.metaAiMode);
+    }
+    if (typeof patch.metaAiIncludeSystemOnFirstTurn === 'boolean') {
+      next.metaAiIncludeSystemOnFirstTurn = patch.metaAiIncludeSystemOnFirstTurn;
+    }
+    if (typeof patch.metaAiSeedHistoryOnFirstTurn === 'boolean') {
+      next.metaAiSeedHistoryOnFirstTurn = patch.metaAiSeedHistoryOnFirstTurn;
+    }
+    if (patch.metaAiTimeoutSeconds !== undefined) {
+      const t = Number(patch.metaAiTimeoutSeconds);
+      next.metaAiTimeoutSeconds = Number.isFinite(t)
+        ? Math.max(30, Math.min(600, Math.round(t)))
+        : next.metaAiTimeoutSeconds;
+    }
+
     // Shared settings
     if (typeof patch.systemPrompt === 'string') {
       const sp = patch.systemPrompt.trim().slice(0, 6000);
@@ -651,7 +794,10 @@ export class AIService {
       typeof patch.googleSearch === 'boolean' ||
       patch.aiStudioUrl !== undefined ||
       patch.aiStudioApiKey ||
-      patch.aiStudioModel !== undefined
+      patch.aiStudioModel !== undefined ||
+      patch.metaAiUrl !== undefined ||
+      patch.metaAiApiKey ||
+      patch.metaAiMode !== undefined
     ) {
       this.lastError = null;
     }
@@ -669,6 +815,10 @@ export class AIService {
     if (this.settings.aiProvider === 'aistudio') {
       if (!normalizeServerUrl(this.settings.aiStudioUrl)) {
         return { ok: false, reason: 'AI Studio API Server URL is not configured in AI Settings.' };
+      }
+    } else if (this.settings.aiProvider === 'metaai') {
+      if (!normalizeServerUrl(this.settings.metaAiUrl)) {
+        return { ok: false, reason: 'Meta AI API Server URL is not configured in AI Settings.' };
       }
     } else if (!this.settings.geminiApiKey) {
       return { ok: false, reason: 'No Gemini API key is configured in AI Settings.' };
@@ -707,6 +857,12 @@ export class AIService {
   enqueueAiStudioTask(fn) {
     const run = this.aiStudioQueue.catch(() => {}).then(fn);
     this.aiStudioQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  enqueueMetaAiTask(fn) {
+    const run = this.metaAiQueue.catch(() => {}).then(fn);
+    this.metaAiQueue = run.then(() => undefined, () => undefined);
     return run;
   }
 
@@ -840,9 +996,11 @@ export class AIService {
     }
   }
 
-  async downloadAiStudioImages(baseUrl, apiKey, jobId, imagesMeta) {
+  async downloadAiStudioImages(baseUrl, apiKey, jobId, imagesMeta, filePrefix = 'ai-studio') {
     if (!Array.isArray(imagesMeta) || !imagesMeta.length) return [];
     const baseOrigin = new URL(baseUrl).origin;
+    const logTag = filePrefix === 'meta-ai' ? 'metaai' : 'aistudio';
+    const defaultMime = filePrefix === 'meta-ai' ? 'image/jpeg' : 'image/webp';
     const out = [];
     for (let i = 0; i < Math.min(4, imagesMeta.length); i++) {
       const meta = imagesMeta[i];
@@ -867,14 +1025,14 @@ export class AIService {
         if (lenHeader > MAX_IMAGE_BYTES) continue;
         const buf = Buffer.from(await resp.arrayBuffer());
         if (!buf.length || buf.length > MAX_IMAGE_BYTES) continue;
-        const mimetype = String(resp.headers.get('content-type') || meta.mime_type || 'image/webp').split(';')[0].trim().toLowerCase();
+        const mimetype = String(resp.headers.get('content-type') || meta.mime_type || defaultMime).split(';')[0].trim().toLowerCase();
         out.push({
           buffer: buf,
-          mimetype: mimetype.startsWith('image/') ? mimetype : 'image/png',
-          fileName: `ai-studio-${jobId.slice(0, 8)}-${i}.${extFromMime(mimetype)}`,
+          mimetype: mimetype.startsWith('image/') ? mimetype : 'image/jpeg',
+          fileName: `${filePrefix}-${jobId.slice(0, 8)}-${i}.${extFromMime(mimetype)}`,
         });
       } catch (err) {
-        console.warn(`[ai:aistudio] Failed fetching generated image ${i} for job ${jobId}:`, err?.message || err);
+        console.warn(`[ai:${logTag}] Failed fetching generated image ${i} for job ${jobId}:`, err?.message || err);
       } finally {
         clearTimeout(timer);
       }
@@ -891,10 +1049,13 @@ export class AIService {
     model = '',
     timeoutSec = 180,
     includeImages = true,
+    imageFormat = 'webp',
+    filePrefix = 'ai-studio',
+    serviceName = 'AI Studio',
   }) {
     const cleanBase = normalizeServerUrl(baseUrl);
     if (!cleanBase) {
-      const err = new Error('AI Studio Server URL must be a valid http:// or https:// URL.');
+      const err = new Error(`${serviceName} Server URL must be a valid http:// or https:// URL.`);
       err.statusCode = 400;
       throw err;
     }
@@ -903,7 +1064,7 @@ export class AIService {
       prompt,
       new_chat: Boolean(newChat),
       include_images: Boolean(includeImages),
-      image_format: 'webp',
+      image_format: imageFormat || 'webp',
     };
     if (!newChat && chatUrl) payload.chat_url = chatUrl;
     const cleanModel = sanitizeAiStudioModel(model);
@@ -917,13 +1078,13 @@ export class AIService {
     });
     if (!startRes.resp.ok) {
       const detail = startRes.data?.detail || startRes.data?.error || `HTTP ${startRes.resp.status}`;
-      const err = new Error(`AI Studio /api/chat/start failed (HTTP ${startRes.resp.status}): ${detail}`);
+      const err = new Error(`${serviceName} /api/chat/start failed (HTTP ${startRes.resp.status}): ${detail}`);
       err.statusCode = startRes.resp.status >= 400 && startRes.resp.status < 600 ? startRes.resp.status : 502;
       throw err;
     }
     const jobId = startRes.data?.job_id;
     if (!jobId || typeof jobId !== 'string') {
-      const err = new Error('AI Studio API did not return a job_id.');
+      const err = new Error(`${serviceName} API did not return a job_id.`);
       err.statusCode = 502;
       throw err;
     }
@@ -958,7 +1119,7 @@ export class AIService {
           consecutiveErrors += 1;
           continue;
         }
-        const err = new Error(`AI Studio job poll failed (HTTP ${pollRes.resp.status}): ${detail}`);
+        const err = new Error(`${serviceName} job poll failed (HTTP ${pollRes.resp.status}): ${detail}`);
         err.statusCode = pollRes.resp.status >= 400 && pollRes.resp.status < 600 ? pollRes.resp.status : 502;
         throw err;
       }
@@ -969,7 +1130,7 @@ export class AIService {
         const conversationId = extractConversationId(result.conversation_id, result.url);
         const rawText = typeof result.text === 'string' ? result.text.trim() : '';
         const images = includeImages && Array.isArray(result.images) && result.images.length
-          ? await this.downloadAiStudioImages(cleanBase, apiKey, jobId, result.images)
+          ? await this.downloadAiStudioImages(cleanBase, apiKey, jobId, result.images, filePrefix)
           : [];
         return {
           text: rawText ? rawText.slice(0, 3500) : null,
@@ -983,8 +1144,8 @@ export class AIService {
         };
       }
       if (job.status === 'error') {
-        const err = new Error(job.error || 'AI Studio API reported a generation error.');
-        err.statusCode = 502;
+        const err = new Error(job.error || `${serviceName} API reported a generation error.`);
+        err.statusCode = Number(job.error_code) || 502;
         throw err;
       }
     }
@@ -996,7 +1157,7 @@ export class AIService {
       timeoutMs: 5000,
     }).catch(() => {});
 
-    const tErr = new Error(`AI Studio API job timed out after ${Math.round(timeoutSec)}s.`);
+    const tErr = new Error(`${serviceName} API job timed out after ${Math.round(timeoutSec)}s.`);
     tErr.statusCode = 504;
     throw tErr;
   }
@@ -1006,6 +1167,9 @@ export class AIService {
     this.pendingByChat.delete(jid);
     if (this.lastCustomActiveJid === jid) {
       this.lastCustomActiveJid = null;
+    }
+    if (this.lastMetaAiActiveJid === jid) {
+      this.lastMetaAiActiveJid = null;
     }
   }
 
@@ -1130,6 +1294,187 @@ export class AIService {
     });
   }
 
+  async generateMetaAiReply({
+    jid,
+    historyMessages,
+    currentRecord,
+    excludeIds = null,
+    extraUserText = '',
+    aiContext = null,
+    getChatContext = null,
+    updateMetaAiContext = null,
+  }) {
+    const baseUrl = normalizeServerUrl(this.settings.metaAiUrl);
+    if (!baseUrl) {
+      const err = new Error('Meta AI API Server URL is not configured.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const apiKey = this.settings.metaAiApiKey || '';
+    const configuredMode = normalizeMetaAiMode(this.settings.metaAiMode || 'instant', 'instant');
+
+    return this.enqueueMetaAiTask(async () => {
+      const liveContext = typeof getChatContext === 'function' ? getChatContext(jid) : aiContext;
+      const startResetAtMs = Number(liveContext?.resetAtMs) || 0;
+      const metaState = liveContext?.metaAi || {};
+      const savedCid = extractConversationId(metaState.conversationId, null);
+      const hasServerTurn = Boolean(metaState.hasServerTurn || savedCid);
+      const prevMode = metaState.mode || null;
+
+      let newChat = false;
+      let chatUrl = null;
+      let sendMode = '';
+      let recoveredFromUnsavedSwitch = false;
+
+      if (!hasServerTurn && !savedCid) {
+        newChat = true;
+        sendMode = configuredMode;
+      } else if (savedCid) {
+        newChat = false;
+        chatUrl = savedCid;
+        if (!prevMode || configuredMode !== prevMode) {
+          sendMode = configuredMode;
+        }
+      } else if (this.lastMetaAiActiveJid === jid) {
+        newChat = false;
+        chatUrl = null;
+        if (!prevMode || configuredMode !== prevMode) {
+          sendMode = configuredMode;
+        }
+      } else {
+        newChat = true;
+        sendMode = configuredMode;
+        recoveredFromUnsavedSwitch = true;
+      }
+
+      const prompt = newChat
+        ? buildAiStudioFirstTurnPrompt({
+            systemPrompt: this.settings.systemPrompt,
+            includeSystem: this.settings.metaAiIncludeSystemOnFirstTurn,
+            historyMessages,
+            seedHistory: this.settings.metaAiSeedHistoryOnFirstTurn,
+            aiContext: liveContext,
+            maxMessages: this.settings.contextMessages,
+            currentRecord,
+            excludeIds,
+            extraUserText,
+          })
+        : (extraUserText || formatMessageTextForContext(currentRecord) || '').trim();
+
+      if (!prompt) {
+        return { text: null, images: [], conversationId: savedCid, model: prevMode || configuredMode, newChat };
+      }
+
+      try {
+        const res = await this.runAiStudioJob({
+          baseUrl,
+          apiKey,
+          prompt,
+          newChat,
+          chatUrl,
+          model: sendMode,
+          timeoutSec: this.settings.metaAiTimeoutSeconds,
+          includeImages: true,
+          imageFormat: 'jpeg',
+          filePrefix: 'meta-ai',
+          serviceName: 'Meta AI',
+        });
+
+        const nextCid = res.conversationId || (newChat ? null : savedCid) || null;
+        const postContext = typeof getChatContext === 'function' ? getChatContext(jid) : liveContext;
+        const wasResetMidFlight = (Number(postContext?.resetAtMs) || 0) !== startResetAtMs;
+        const activeMode = normalizeMetaAiMode(res.model || sendMode || prevMode || configuredMode, configuredMode);
+        if (!wasResetMidFlight) {
+          this.lastMetaAiActiveJid = jid;
+          if (typeof updateMetaAiContext === 'function') {
+            updateMetaAiContext(jid, {
+              clearConversation: false,
+              conversationId: nextCid,
+              hasServerTurn: true,
+              mode: activeMode,
+              incrementTurns: true,
+              lastError: null,
+            });
+          }
+        }
+        return {
+          ...res,
+          model: activeMode,
+          conversationId: wasResetMidFlight ? null : nextCid,
+          recoveredFromUnsavedSwitch,
+        };
+      } catch (err) {
+        const postContext = typeof getChatContext === 'function' ? getChatContext(jid) : liveContext;
+        const wasResetMidFlight = (Number(postContext?.resetAtMs) || 0) !== startResetAtMs;
+        if (!wasResetMidFlight && typeof updateMetaAiContext === 'function') {
+          updateMetaAiContext(jid, { lastError: err?.message || String(err) });
+        }
+        throw err;
+      }
+    });
+  }
+
+  async updateMetaAiRemoteCookies({ metaAiUrl = '', metaAiApiKey = '', cookiesRaw = '' } = {}) {
+    const effectiveUrl = normalizeServerUrl(
+      typeof metaAiUrl === 'string' && metaAiUrl.trim() ? metaAiUrl : this.settings.metaAiUrl
+    );
+    if (!effectiveUrl) {
+      const err = new Error('Enter or save your Meta AI API Server URL first.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const effectiveKey = typeof metaAiApiKey === 'string' && metaAiApiKey.trim()
+      ? metaAiApiKey.trim().slice(0, 512)
+      : this.settings.metaAiApiKey;
+
+    const raw = typeof cookiesRaw === 'string' ? cookiesRaw.trim() : '';
+    if (!raw) {
+      const err = new Error('Paste your Cookie-Editor JSON array or Cookie header string first.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    let bodyPayload;
+    if (raw.startsWith('[') || raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          bodyPayload = parsed;
+        } else if (parsed && typeof parsed === 'object') {
+          bodyPayload = { cookies: parsed, replace: true };
+        } else {
+          throw new Error('Invalid JSON structure.');
+        }
+      } catch (parseErr) {
+        const err = new Error(`Invalid cookies JSON: ${parseErr.message}`);
+        err.statusCode = 400;
+        throw err;
+      }
+    } else {
+      bodyPayload = { cookie_string: raw, replace: true };
+    }
+
+    const res = await this.aiStudioFetchJson(`${effectiveUrl}/cookies`, {
+      method: 'POST',
+      apiKey: effectiveKey,
+      body: bodyPayload,
+      timeoutMs: 25000,
+    });
+    if (!res.resp.ok) {
+      const detail = res.data?.detail || res.data?.error || `HTTP ${res.resp.status}`;
+      const err = new Error(`Meta AI /cookies update failed (HTTP ${res.resp.status}): ${detail}`);
+      err.statusCode = res.resp.status >= 400 && res.resp.status < 600 ? res.resp.status : 502;
+      throw err;
+    }
+    this.recordActivity({
+      status: 'test_ok',
+      provider: 'metaai',
+      model: this.settings.metaAiMode || 'instant',
+      detail: `Updated Meta AI cookies (${res.data?.cookie_count || 0} cookies, datr=${res.data?.datr_hint || '?'}).`,
+    });
+    return res.data;
+  }
+
   async testConnection({
     provider,
     apiKey = '',
@@ -1139,10 +1484,120 @@ export class AIService {
     aiStudioUrl = '',
     aiStudioApiKey = '',
     aiStudioModel = '',
+    metaAiUrl = '',
+    metaAiApiKey = '',
+    metaAiMode = '',
     runPromptTest = false,
     prompt = 'Hi',
   } = {}) {
     const targetProvider = normalizeProvider(provider || this.settings.aiProvider, 'gemini');
+
+    if (targetProvider === 'metaai') {
+      const effectiveUrl = normalizeServerUrl(
+        typeof metaAiUrl === 'string' && metaAiUrl.trim() ? metaAiUrl : this.settings.metaAiUrl
+      );
+      if (!effectiveUrl) {
+        const err = new Error('Enter a valid Meta AI API Server URL first (e.g. https://your-metaai-app.herokuapp.com).');
+        err.statusCode = 400;
+        throw err;
+      }
+      const effectiveKey = typeof metaAiApiKey === 'string' && metaAiApiKey.trim()
+        ? metaAiApiKey.trim().slice(0, 512)
+        : this.settings.metaAiApiKey;
+      const effectiveMode = normalizeMetaAiMode(metaAiMode || this.settings.metaAiMode || 'instant', 'instant');
+
+      const started = Date.now();
+      try {
+        const health = await this.aiStudioFetchJson(`${effectiveUrl}/health`, {
+          method: 'GET',
+          timeoutMs: 12000,
+        });
+        if (!health.resp.ok || !health.data?.ok) {
+          const err = new Error(`Meta AI server /health check failed (HTTP ${health.resp.status}).`);
+          err.statusCode = 502;
+          throw err;
+        }
+
+        const modelsRes = await this.aiStudioFetchJson(`${effectiveUrl}/api/models`, {
+          method: 'GET',
+          apiKey: effectiveKey,
+          timeoutMs: 12000,
+        });
+        if (modelsRes.resp.status === 401) {
+          const err = new Error('API key rejected by Meta AI server (HTTP 401). Check X-API-Key.');
+          err.statusCode = 401;
+          throw err;
+        }
+        if (!modelsRes.resp.ok) {
+          const err = new Error(`Meta AI server /api/models check failed (HTTP ${modelsRes.resp.status}).`);
+          err.statusCode = 502;
+          throw err;
+        }
+
+        const cookiesConfigured = Boolean(health.data.cookies_configured);
+        let promptReply = null;
+        let conversationId = null;
+        let activeMode = effectiveMode;
+        if (runPromptTest) {
+          if (!cookiesConfigured) {
+            const err = new Error('Meta AI server is reachable, but Meta AI cookies are not configured yet. Push your Cookie-Editor JSON below first.');
+            err.statusCode = 401;
+            throw err;
+          }
+          const cleanPrompt = String(prompt || 'Hi').trim().slice(0, 500) || 'Hi';
+          const jobRes = await this.enqueueMetaAiTask(async () => {
+            const out = await this.runAiStudioJob({
+              baseUrl: effectiveUrl,
+              apiKey: effectiveKey,
+              prompt: cleanPrompt,
+              newChat: true,
+              model: effectiveMode,
+              timeoutSec: Math.min(120, this.settings.metaAiTimeoutSeconds),
+              includeImages: false,
+              serviceName: 'Meta AI',
+            });
+            this.lastMetaAiActiveJid = '__test__';
+            return out;
+          });
+          promptReply = jobRes.text ? jobRes.text.slice(0, 300) : '[Empty text reply]';
+          conversationId = jobRes.conversationId;
+          activeMode = normalizeMetaAiMode(jobRes.model || effectiveMode, effectiveMode);
+        }
+
+        const latencyMs = Date.now() - started;
+        const statusSummary = `cookies=${cookiesConfigured ? (health.data.cookies_source || 'ok') : 'MISSING'}, browser_ready=${Boolean(health.data.browser_ready)}, worker_busy=${Boolean(health.data.worker_busy)}, storage=${health.data.session_backend || 'unknown'}`;
+        const detail = runPromptTest
+          ? `OK (${latencyMs} ms, thread=${conversationId || 'unsaved'}): ${statusSummary}`
+          : `Connected in ${latencyMs} ms (${statusSummary}).`;
+        this.recordActivity({ status: 'test_ok', provider: 'metaai', model: activeMode, detail });
+        return {
+          provider: 'metaai',
+          model: activeMode,
+          reply: promptReply || (cookiesConfigured
+            ? `Meta AI server reachable & authenticated (${statusSummary}).`
+            : `Server reachable, but Meta AI cookies are MISSING (${statusSummary}). Paste Cookie-Editor JSON below.`),
+          conversationId,
+          health: {
+            cookiesConfigured,
+            cookiesSource: health.data.cookies_source || 'none',
+            browserReady: Boolean(health.data.browser_ready),
+            workerBusy: Boolean(health.data.worker_busy),
+            sessionBackend: health.data.session_backend || 'unknown',
+          },
+          availableModels: Array.isArray(modelsRes.data?.examples) ? modelsRes.data.examples : DEFAULT_METAAI_MODES,
+          latencyMs,
+          promptTested: Boolean(runPromptTest),
+        };
+      } catch (err) {
+        this.recordActivity({
+          status: 'test_error',
+          provider: 'metaai',
+          model: effectiveMode,
+          detail: err?.message || String(err),
+        });
+        throw err;
+      }
+    }
 
     if (targetProvider === 'aistudio') {
       const effectiveUrl = normalizeServerUrl(
@@ -1299,6 +1754,7 @@ export class AIService {
       sendMedia = null,
       getChatContext = null,
       updateChatContext = null,
+      updateMetaAiContext = null,
       ensureGeminiSessionId = null,
       isChatEnabled = null,
       onEvent = null,
@@ -1393,13 +1849,21 @@ export class AIService {
             });
             if (typeof onEvent === 'function') onEvent();
           } else {
-            if (res.text) {
-              await sendReply(jid, res.text, latestRecord.id);
-            }
-            if (res.images?.length && typeof sendMedia === 'function') {
-              for (const img of res.images) {
-                await sendMedia(jid, img.buffer, img.fileName, img.mimetype, '', res.text ? null : latestRecord.id);
+            const hasImages = Boolean(res.images?.length && typeof sendMedia === 'function');
+            if (hasImages) {
+              // Send generated image as a native WhatsApp photo with Meta AI's reply as the caption (if <= 1024 chars)
+              const attachCaptionToFirst = Boolean(res.text && res.text.length <= 1024);
+              if (res.text && !attachCaptionToFirst) {
+                await sendReply(jid, res.text, latestRecord.id);
               }
+              for (let i = 0; i < res.images.length; i++) {
+                const img = res.images[i];
+                const caption = (i === 0 && attachCaptionToFirst) ? res.text : '';
+                const quoted = (i === 0 && (attachCaptionToFirst || !res.text)) ? latestRecord.id : null;
+                await sendMedia(jid, img.buffer, img.fileName, img.mimetype, caption, quoted);
+              }
+            } else if (res.text) {
+              await sendReply(jid, res.text, latestRecord.id);
             }
             const now = Date.now();
             this.recentReplyTimes.push(now);
@@ -1410,6 +1874,58 @@ export class AIService {
             this.recordActivity({
               status: 'sent',
               provider: 'aistudio',
+              jid,
+              model: res.model,
+              detail: `Replied (${(res.text || '').length} chars${imgTag}, ${threadTag}${recoveryTag}) in ${now - started} ms.`,
+            });
+            if (typeof onEvent === 'function') onEvent();
+          }
+        } else if (provider === 'metaai') {
+          const res = await this.generateMetaAiReply({
+            jid,
+            historyMessages: history,
+            currentRecord: latestRecord,
+            excludeIds: currentBatch.map((item) => item.record.id),
+            extraUserText: combinedUserText,
+            aiContext,
+            getChatContext,
+            updateMetaAiContext,
+          });
+          if (!res?.text && !(res?.images && res.images.length)) {
+            this.recordActivity({
+              status: 'error',
+              provider: 'metaai',
+              jid,
+              model: res?.model || this.settings.metaAiMode || 'instant',
+              detail: 'Meta AI API returned an empty reply.',
+            });
+            if (typeof onEvent === 'function') onEvent();
+          } else {
+            const hasImages = Boolean(res.images?.length && typeof sendMedia === 'function');
+            if (hasImages) {
+              // Send generated image as a native WhatsApp photo with Meta AI's reply as the caption (if <= 1024 chars)
+              const attachCaptionToFirst = Boolean(res.text && res.text.length <= 1024);
+              if (res.text && !attachCaptionToFirst) {
+                await sendReply(jid, res.text, latestRecord.id);
+              }
+              for (let i = 0; i < res.images.length; i++) {
+                const img = res.images[i];
+                const caption = (i === 0 && attachCaptionToFirst) ? res.text : '';
+                const quoted = (i === 0 && (attachCaptionToFirst || !res.text)) ? latestRecord.id : null;
+                await sendMedia(jid, img.buffer, img.fileName, img.mimetype, caption, quoted);
+              }
+            } else if (res.text) {
+              await sendReply(jid, res.text, latestRecord.id);
+            }
+            const now = Date.now();
+            this.recentReplyTimes.push(now);
+            this.lastReplyByChat.set(jid, now);
+            const threadTag = res.conversationId ? `thread=${res.conversationId.slice(0, 10)}…` : 'thread=live';
+            const recoveryTag = res.recoveredFromUnsavedSwitch ? ' [fresh seeded]' : '';
+            const imgTag = res.images?.length ? `, ${res.images.length} img` : '';
+            this.recordActivity({
+              status: 'sent',
+              provider: 'metaai',
               jid,
               model: res.model,
               detail: `Replied (${(res.text || '').length} chars${imgTag}, ${threadTag}${recoveryTag}) in ${now - started} ms.`,
@@ -1460,7 +1976,11 @@ export class AIService {
         status: 'error',
         provider: this.settings.aiProvider,
         jid,
-        model: this.settings.aiProvider === 'aistudio' ? (this.settings.aiStudioModel || 'active') : this.settings.aiModel,
+        model: this.settings.aiProvider === 'aistudio'
+          ? (this.settings.aiStudioModel || 'active')
+          : (this.settings.aiProvider === 'metaai'
+            ? (this.settings.metaAiMode || 'instant')
+            : this.settings.aiModel),
         detail: err?.message || String(err),
       });
       if (typeof onEvent === 'function') onEvent();

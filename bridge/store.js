@@ -28,6 +28,14 @@ export function createEmptyAiContext() {
       updatedAt: 0,
       lastError: null,
     },
+    metaAi: {
+      conversationId: null,
+      hasServerTurn: false,
+      mode: null,
+      turns: 0,
+      updatedAt: 0,
+      lastError: null,
+    },
   };
 }
 
@@ -36,6 +44,9 @@ export function normalizeAiContext(raw) {
   if (!raw || typeof raw !== 'object') return base;
   const studio = raw.aiStudio && typeof raw.aiStudio === 'object' ? raw.aiStudio : {};
   const cid = isValidConversationId(studio.conversationId) ? studio.conversationId.trim() : null;
+  const meta = raw.metaAi && typeof raw.metaAi === 'object' ? raw.metaAi : {};
+  const metaCid = isValidConversationId(meta.conversationId) ? meta.conversationId.trim() : null;
+  const metaMode = typeof meta.mode === 'string' && meta.mode.trim() ? meta.mode.trim().slice(0, 40) : null;
   return {
     geminiSessionId: typeof raw.geminiSessionId === 'string' && raw.geminiSessionId.trim()
       ? raw.geminiSessionId.trim().slice(0, 80)
@@ -53,6 +64,14 @@ export function normalizeAiContext(raw) {
       updatedAt: Number.isFinite(Number(studio.updatedAt)) && Number(studio.updatedAt) > 0 ? Math.floor(Number(studio.updatedAt)) : 0,
       lastError: typeof studio.lastError === 'string' && studio.lastError.trim() ? studio.lastError.trim().slice(0, 300) : null,
     },
+    metaAi: {
+      conversationId: metaCid,
+      hasServerTurn: Boolean(meta.hasServerTurn || metaCid),
+      mode: metaMode,
+      turns: Number.isFinite(Number(meta.turns)) && Number(meta.turns) > 0 ? Math.floor(Number(meta.turns)) : 0,
+      updatedAt: Number.isFinite(Number(meta.updatedAt)) && Number(meta.updatedAt) > 0 ? Math.floor(Number(meta.updatedAt)) : 0,
+      lastError: typeof meta.lastError === 'string' && meta.lastError.trim() ? meta.lastError.trim().slice(0, 300) : null,
+    },
   };
 }
 
@@ -67,6 +86,12 @@ function formatPublicAiContext(raw) {
     aiStudioTurns: ctx.aiStudio.turns,
     aiStudioUpdatedAt: ctx.aiStudio.updatedAt,
     aiStudioLastError: ctx.aiStudio.lastError,
+    metaAiConversationId: ctx.metaAi.conversationId,
+    metaAiHasServerTurn: ctx.metaAi.hasServerTurn,
+    metaAiMode: ctx.metaAi.mode,
+    metaAiTurns: ctx.metaAi.turns,
+    metaAiUpdatedAt: ctx.metaAi.updatedAt,
+    metaAiLastError: ctx.metaAi.lastError,
   };
 }
 
@@ -1232,6 +1257,10 @@ export class ChatStore {
         (srcCtx.aiStudio.conversationId && !dstCtx.aiStudio.conversationId) ||
         (srcCtx.aiStudio.conversationId && dstCtx.aiStudio.conversationId && srcCtx.aiStudio.updatedAt > dstCtx.aiStudio.updatedAt) ||
         (!srcCtx.aiStudio.conversationId && !dstCtx.aiStudio.conversationId && srcCtx.aiStudio.hasServerTurn && !dstCtx.aiStudio.hasServerTurn);
+      const pickSrcMeta =
+        (srcCtx.metaAi.conversationId && !dstCtx.metaAi.conversationId) ||
+        (srcCtx.metaAi.conversationId && dstCtx.metaAi.conversationId && srcCtx.metaAi.updatedAt > dstCtx.metaAi.updatedAt) ||
+        (!srcCtx.metaAi.conversationId && !dstCtx.metaAi.conversationId && srcCtx.metaAi.hasServerTurn && !dstCtx.metaAi.hasServerTurn);
       const pickSrcReset = srcCtx.resetAtMs > dstCtx.resetAtMs || (srcCtx.resetAtMs === dstCtx.resetAtMs && srcCtx.resetAt > dstCtx.resetAt);
       dstChat.aiContext = {
         geminiSessionId: dstCtx.geminiSessionId || srcCtx.geminiSessionId || null,
@@ -1239,6 +1268,7 @@ export class ChatStore {
         resetAtMs: pickSrcReset ? srcCtx.resetAtMs : dstCtx.resetAtMs,
         resetAfterMsgId: pickSrcReset ? srcCtx.resetAfterMsgId : dstCtx.resetAfterMsgId,
         aiStudio: pickSrcStudio ? { ...srcCtx.aiStudio } : { ...dstCtx.aiStudio },
+        metaAi: pickSrcMeta ? { ...srcCtx.metaAi } : { ...dstCtx.metaAi },
       };
       dstChat.unreadCount = Math.max(dstChat.unreadCount || 0, srcChat.unreadCount || 0);
       if ((srcChat.lastTimestamp || 0) >= (dstChat.lastTimestamp || 0)) {
@@ -1719,6 +1749,7 @@ export class ChatStore {
     return {
       ...ctx,
       aiStudio: { ...ctx.aiStudio },
+      metaAi: { ...ctx.metaAi },
     };
   }
 
@@ -1788,6 +1819,56 @@ export class ChatStore {
     return { ...nextStudio };
   }
 
+  updateChatMetaAiState(rawJid, patch = {}) {
+    const jid = this.resolveJid(rawJid);
+    if (!jid || isIgnoredJid(jid)) return null;
+    const chat = this.chats.get(jid) || this.createEmptyChat(jid);
+    const ctx = normalizeAiContext(chat.aiContext);
+    const nextMeta = { ...ctx.metaAi };
+
+    if (patch.clearConversation === true) {
+      nextMeta.conversationId = null;
+      nextMeta.hasServerTurn = false;
+      nextMeta.mode = null;
+      nextMeta.turns = 0;
+      nextMeta.lastError = null;
+    }
+    if (patch.conversationId !== undefined) {
+      nextMeta.conversationId = isValidConversationId(patch.conversationId)
+        ? patch.conversationId.trim()
+        : null;
+      if (nextMeta.conversationId) nextMeta.hasServerTurn = true;
+    }
+    if (typeof patch.hasServerTurn === 'boolean') {
+      nextMeta.hasServerTurn = patch.hasServerTurn || Boolean(nextMeta.conversationId);
+    }
+    if (patch.mode !== undefined) {
+      nextMeta.mode = typeof patch.mode === 'string' && patch.mode.trim()
+        ? patch.mode.trim().slice(0, 40)
+        : null;
+    }
+    if (typeof patch.turns === 'number' && Number.isFinite(patch.turns) && patch.turns >= 0) {
+      nextMeta.turns = Math.floor(patch.turns);
+    }
+    if (patch.incrementTurns === true) {
+      nextMeta.turns = (nextMeta.turns || 0) + 1;
+    }
+    if (patch.lastError !== undefined) {
+      nextMeta.lastError = typeof patch.lastError === 'string' && patch.lastError.trim()
+        ? patch.lastError.trim().slice(0, 300)
+        : null;
+    }
+    nextMeta.updatedAt = Date.now();
+
+    ctx.metaAi = nextMeta;
+    chat.aiContext = ctx;
+    this.chats.set(jid, chat);
+    this.dirtyMeta = true;
+    this.bumpRevision();
+    this.scheduleSave();
+    return { ...nextMeta };
+  }
+
   resetChatAiContext(rawJid, { scope = 'all' } = {}) {
     const jid = this.resolveJid(rawJid);
     if (!jid || isIgnoredJid(jid) || isGroupJid(jid) || isBotJid(jid) || jid === '13135550002@s.whatsapp.net') {
@@ -1815,6 +1896,21 @@ export class ChatStore {
         lastError: null,
       };
       if (scope === 'aistudio') {
+        ctx.resetAt = Math.floor(nowMs / 1000);
+        ctx.resetAtMs = nowMs;
+        ctx.resetAfterMsgId = lastMsgId;
+      }
+    }
+    if (scope === 'all' || scope === 'metaai') {
+      ctx.metaAi = {
+        conversationId: null,
+        hasServerTurn: false,
+        mode: null,
+        turns: 0,
+        updatedAt: nowMs,
+        lastError: null,
+      };
+      if (scope === 'metaai') {
         ctx.resetAt = Math.floor(nowMs / 1000);
         ctx.resetAtMs = nowMs;
         ctx.resetAfterMsgId = lastMsgId;

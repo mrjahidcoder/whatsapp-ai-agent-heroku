@@ -1180,7 +1180,27 @@ select.select-input:focus {
   flex-shrink: 0;
 }
 .ai-provider-tabs {
+  grid-template-columns: repeat(3, 1fr);
   margin-bottom: 6px;
+}
+.ai-provider-tabs .tab-btn {
+  padding: 8px 6px;
+  font-size: 12.5px;
+}
+.metaai-cookies-box {
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.metaai-cookies-box summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.metaai-cookies-box[open] summary {
+  color: var(--text);
 }
 .ai-status-banner.warn { background: var(--warn-soft); color: #ffd996; }
 .ai-status-banner.error { background: var(--danger-soft); color: #ff9ba6; }
@@ -1224,5 +1244,6 @@ select.select-input:focus {
 
 @media (max-width: 520px) {
   .form-row-2 { grid-template-columns: 1fr; }
+  .ai-provider-tabs { grid-template-columns: 1fr; }
 }
 a.btn { text-decoration: none; }
