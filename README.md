@@ -1,6 +1,6 @@
 # Personal WhatsApp Dashboard (Heroku + Postgres)
 
-[![Deploy to Heroku](https://www.herokucdn.com/deploy/button.svg)](https://dashboard.heroku.com/new?template=https://github.com/mrjahidcoder/whatsapp-ai-agent-heroku/tree/main)
+[![Deploy to Heroku](https://www.herokucdn.com/deploy/button.svg)](https://dashboard.heroku.com/new?template=https://github.com/mrjahidcoder/whatsapp-crm-ai-heroku/tree/main)
 
 > Make sure your Heroku account is connected to GitHub (**Account settings -> Applications -> GitHub**). If you fork this repo, replace `mrjahidcoder/whatsapp-ai-agent-heroku` in the button link above with your own username and repo name.
 
