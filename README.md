@@ -20,7 +20,7 @@ Self-hosted personal WhatsApp Linked Device web dashboard powered by Baileys (`@
 ## One-Click Deploy to Heroku
 
 1. Connect your Heroku account to GitHub (**Heroku Account settings -> Applications -> GitHub**).
-2. Click **Deploy to Heroku** above (or open https://dashboard.heroku.com/new?template=https://github.com/mrjahidcoder/whatsapp-ai-agent-heroku/tree/main ).
+2. Click **Deploy to Heroku**
 3. Enter an **App name**, set a strong **`LOGIN_PASSWORD`** (6+ chars, 8+ recommended), optionally paste your **`GEMINI_API_KEY`**, and leave the remaining defaults. Heroku automatically attaches **`heroku-postgresql:essential-0`**, generates `API_KEY`, builds `bridge/Dockerfile` via `heroku.yml`, and injects `DATABASE_URL`.
 4. Click **Deploy app**, then click **View** to open your `https://<app-name>.herokuapp.com` dashboard, sign in, and link your WhatsApp via QR code or pairing code.
 
