@@ -507,7 +507,6 @@ export class WhatsAppBridge {
           if (
             saved &&
             !saved.fromMe &&
-            !isGroupJid(saved.jid) &&
             !isBotJid(saved.jid) &&
             saved.jid !== '13135550002@s.whatsapp.net' &&
             this.onIncomingMessage

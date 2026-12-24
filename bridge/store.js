@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-const MAX_MESSAGES_PER_CHAT = 500;
+const MAX_MESSAGES_PER_CHAT = 1000;
 const MAX_CACHED_CHATS = 100;
 const SAVE_DEBOUNCE_MS = 300;
 
@@ -697,6 +697,7 @@ function summarizeQuoted(quotedRaw) {
   }
   if (unwrapped.imageMessage) return unwrapped.imageMessage.caption ? `[Image] ${unwrapped.imageMessage.caption}` : '[Image]';
   if (unwrapped.videoMessage) return unwrapped.videoMessage.caption ? `[Video] ${unwrapped.videoMessage.caption}` : '[Video]';
+  if (unwrapped.ptvMessage) return '[Video note]';
   if (unwrapped.audioMessage) return unwrapped.audioMessage.ptt ? '[Voice message]' : '[Audio]';
   if (unwrapped.documentMessage) return `[Document: ${unwrapped.documentMessage.fileName || 'file'}]`;
   if (unwrapped.stickerMessage) return '[Sticker]';
@@ -753,6 +754,7 @@ export function extractMessagePayload(rawMessage) {
     unwrapped.richResponseMessage?.contextInfo ||
     unwrapped.imageMessage?.contextInfo ||
     unwrapped.videoMessage?.contextInfo ||
+    unwrapped.ptvMessage?.contextInfo ||
     unwrapped.audioMessage?.contextInfo ||
     unwrapped.documentMessage?.contextInfo ||
     unwrapped.stickerMessage?.contextInfo ||
@@ -832,6 +834,19 @@ export function extractMessagePayload(rawMessage) {
       quoted,
       media: extractMediaDescriptor(unwrapped.videoMessage, 'videoMessage'),
       thumbnail: extractThumbnail(unwrapped.videoMessage),
+    };
+  }
+  if (unwrapped.ptvMessage) {
+    const caption = unwrapped.ptvMessage.caption || '';
+    return {
+      kind: 'message',
+      type: 'video',
+      text: caption,
+      caption: caption || null,
+      fileName: null,
+      quoted,
+      media: extractMediaDescriptor(unwrapped.ptvMessage, 'ptvMessage'),
+      thumbnail: extractThumbnail(unwrapped.ptvMessage),
     };
   }
   if (unwrapped.audioMessage) {
@@ -1250,7 +1265,12 @@ export class ChatStore {
     if (srcChat) {
       if (!dstChat.name && srcChat.name) dstChat.name = srcChat.name;
       if (!dstChat.altJid && isLidJid(sourceJid)) dstChat.altJid = sourceJid;
-      if (srcChat.aiMode === 'ai' || dstChat.aiMode === 'ai') dstChat.aiMode = 'ai';
+      if (srcChat.aiMode === 'ai' || dstChat.aiMode === 'ai') {
+        dstChat.aiMode = 'ai';
+        dstChat.aiManualHuman = false;
+      } else if (srcChat.aiManualHuman || dstChat.aiManualHuman) {
+        dstChat.aiManualHuman = true;
+      }
       const srcCtx = normalizeAiContext(srcChat.aiContext);
       const dstCtx = normalizeAiContext(dstChat.aiContext);
       const pickSrcStudio =
@@ -1312,6 +1332,7 @@ export class ChatStore {
       lastMessageFromMe: false,
       lastMessageStatus: null,
       aiMode: 'human',
+      aiManualHuman: false,
       aiContext: createEmptyAiContext(),
     };
   }
@@ -1713,21 +1734,51 @@ export class ChatStore {
     this.scheduleSave();
   }
 
-  setChatAiMode(rawJid, mode) {
+  setChatAiMode(rawJid, mode, { alwaysReplyAll = false } = {}) {
     const jid = this.resolveJid(rawJid);
-    if (!jid || isIgnoredJid(jid) || isGroupJid(jid) || isBotJid(jid) || jid === '13135550002@s.whatsapp.net') {
-      throw new Error('AI auto-reply can only be enabled on 1-on-1 personal chats.');
+    if (!jid || isIgnoredJid(jid) || isBotJid(jid) || jid === '13135550002@s.whatsapp.net') {
+      throw new Error('AI auto-reply cannot be enabled on system or bot chats.');
     }
     const nextMode = mode === 'ai' ? 'ai' : 'human';
+    const nextManualHuman = nextMode === 'human' && Boolean(alwaysReplyAll);
     const chat = this.chats.get(jid) || this.createEmptyChat(jid);
-    if (chat.aiMode !== nextMode) {
+    if (chat.aiMode !== nextMode || Boolean(chat.aiManualHuman) !== nextManualHuman) {
       chat.aiMode = nextMode;
+      chat.aiManualHuman = nextManualHuman;
       this.chats.set(jid, chat);
       this.dirtyMeta = true;
       this.bumpRevision();
       this.scheduleSave();
     }
     return nextMode;
+  }
+
+  isChatAiPaused(rawJid) {
+    const jid = this.resolveJid(rawJid);
+    const direct = this.chats.get(jid);
+    if (direct && direct.aiManualHuman === true) return true;
+    if (isLidJid(jid)) {
+      for (const ch of this.chats.values()) {
+        if (ch.altJid === jid && ch.aiManualHuman === true) return true;
+      }
+    }
+    return false;
+  }
+
+  clearAllAiManualHuman() {
+    let changed = false;
+    for (const chat of this.chats.values()) {
+      if (chat.aiManualHuman) {
+        chat.aiManualHuman = false;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.dirtyMeta = true;
+      this.bumpRevision();
+      this.scheduleSave();
+    }
+    return changed;
   }
 
   getChatAiMode(rawJid) {
@@ -1871,8 +1922,8 @@ export class ChatStore {
 
   resetChatAiContext(rawJid, { scope = 'all' } = {}) {
     const jid = this.resolveJid(rawJid);
-    if (!jid || isIgnoredJid(jid) || isGroupJid(jid) || isBotJid(jid) || jid === '13135550002@s.whatsapp.net') {
-      throw new Error('AI context can only be reset on 1-on-1 personal chats.');
+    if (!jid || isIgnoredJid(jid) || isBotJid(jid) || jid === '13135550002@s.whatsapp.net') {
+      throw new Error('AI context cannot be reset on system or bot chats.');
     }
     const chat = this.chats.get(jid) || this.createEmptyChat(jid);
     const ctx = normalizeAiContext(chat.aiContext);
@@ -1963,6 +2014,7 @@ export class ChatStore {
         lastMessageFromMe: Boolean(chat.lastMessageFromMe),
         lastMessageStatus: chat.lastMessageStatus ?? null,
         aiMode: chat.aiMode === 'ai' ? 'ai' : 'human',
+        aiManualHuman: Boolean(chat.aiManualHuman),
         aiContext: formatPublicAiContext(chat.aiContext),
       });
     }
@@ -2021,6 +2073,7 @@ export class ChatStore {
             isBot: isBotJid(jid),
             unreadCount: chat.unreadCount || 0,
             aiMode: chat.aiMode === 'ai' ? 'ai' : 'human',
+            aiManualHuman: Boolean(chat.aiManualHuman),
             aiContext: formatPublicAiContext(chat.aiContext),
           }
         : {
@@ -2031,6 +2084,7 @@ export class ChatStore {
             isBot: isBotJid(jid),
             unreadCount: 0,
             aiMode: 'human',
+            aiManualHuman: false,
             aiContext: formatPublicAiContext(null),
           },
       messages: slice,

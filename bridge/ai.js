@@ -1,11 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isValidConversationId } from './store.js';
+import { isGroupJid, isValidConversationId } from './store.js';
 
 const MAX_REPLIES_PER_MINUTE = 10;
 const MAX_ACTIVITY_ENTRIES = 20;
 const MAX_PENDING_PER_CHAT = 10;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+const MAX_UPLOAD_MEDIA_BYTES = 25 * 1024 * 1024;
+const MAX_GEMINI_INLINE_MEDIA_BYTES = 15 * 1024 * 1024;
+const MAX_AI_ATTACHMENTS_PER_TURN = 5;
+const MIN_CONTEXT_MESSAGES = 1;
+const MAX_CONTEXT_MESSAGES = 1000;
+const VOICE_MEDIA_TYPES = new Set(['ptt', 'audio']);
+const GENERAL_MEDIA_TYPES = new Set(['image', 'video', 'sticker', 'document']);
+const FORWARDABLE_MEDIA_TYPES = new Set([...VOICE_MEDIA_TYPES, ...GENERAL_MEDIA_TYPES]);
 const ALLOWED_THINKING_LEVELS = new Set(['default', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH']);
 const ALLOWED_PROVIDERS = new Set(['gemini', 'aistudio', 'metaai']);
 
@@ -121,6 +129,12 @@ function normalizeThinkingLevel(raw, fallback = 'default') {
   return ALLOWED_THINKING_LEVELS.has(upper) ? upper : fallback;
 }
 
+function normalizeContextMessages(raw, fallback = 20) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(MIN_CONTEXT_MESSAGES, Math.min(MAX_CONTEXT_MESSAGES, Math.round(n)));
+}
+
 function maskSecret(val) {
   if (!val || typeof val !== 'string') return '';
   const s = val.trim();
@@ -131,6 +145,7 @@ function maskSecret(val) {
 function formatJidShort(jid) {
   if (!jid || typeof jid !== 'string') return '';
   const base = jid.split('@')[0] || jid;
+  if (isGroupJid(jid)) return `Group (${base.slice(-6)})`;
   if (/^\d{7,15}$/.test(base)) return `+${base}`;
   return base;
 }
@@ -146,7 +161,7 @@ function safeWriteJson(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
-function formatMessageTextForContext(m) {
+function formatMessageTextForContext(m, { includeGroupSender = false } = {}) {
   if (!m || m.deleted) return '';
   const text = typeof m.text === 'string' ? m.text.trim().slice(0, 2000) : '';
   let body = text;
@@ -176,6 +191,9 @@ function formatMessageTextForContext(m) {
     const qSender = m.quoted.sender ? `${m.quoted.sender}: ` : '';
     const qText = m.quoted.text.trim().replace(/\s+/g, ' ').slice(0, 200);
     body = `[Replying to ${qSender}"${qText}"]\n${body}`;
+  }
+  if (includeGroupSender && !m.fromMe && isGroupJid(m.jid) && m.senderName) {
+    body = `${m.senderName}: ${body}`;
   }
   return body;
 }
@@ -212,7 +230,7 @@ export function buildConversationTurns(historyMessages, { aiContext = null, maxM
   let sawCurrent = false;
 
   for (const m of scoped) {
-    const text = formatMessageTextForContext(m);
+    const text = formatMessageTextForContext(m, { includeGroupSender: isGroupJid(m.jid) });
     if (!text) continue;
     if (currentRecord && m.id === currentRecord.id) sawCurrent = true;
     items.push({
@@ -223,13 +241,13 @@ export function buildConversationTurns(historyMessages, { aiContext = null, maxM
   }
 
   if (currentRecord && !sawCurrent) {
-    const curText = formatMessageTextForContext(currentRecord);
+    const curText = formatMessageTextForContext(currentRecord, { includeGroupSender: isGroupJid(currentRecord.jid) });
     if (curText) {
       items.push({ id: currentRecord.id, role: 'user', text: curText });
     }
   }
 
-  const limit = Math.max(1, Math.min(100, Number(maxMessages) || 20));
+  const limit = normalizeContextMessages(maxMessages, 20);
   return items.slice(-limit);
 }
 
@@ -265,7 +283,8 @@ export function buildAiStudioFirstTurnPrompt({
     sections.push(`[System Instructions]\n${systemPrompt.trim()}`);
   }
 
-  if (seedHistory) {
+  const priorLimit = Math.max(0, normalizeContextMessages(maxMessages, 20) - 1);
+  if (seedHistory && priorLimit > 0) {
     const excluded = new Set(Array.isArray(excludeIds) ? excludeIds.filter(Boolean) : []);
     if (currentRecord?.id) excluded.add(currentRecord.id);
     const prior = sliceMessagesAfterReset(historyMessages, aiContext)
@@ -273,20 +292,50 @@ export function buildAiStudioFirstTurnPrompt({
       .map((m) => {
         const text = formatMessageTextForContext(m);
         if (!text) return '';
-        return `${m.fromMe ? 'Assistant' : 'User'}: ${text}`;
+        const speaker = m.fromMe
+          ? 'Assistant'
+          : (isGroupJid(m.jid) && m.senderName ? m.senderName : 'User');
+        return `${speaker}: ${text}`;
       })
       .filter(Boolean)
-      .slice(-Math.max(0, Math.min(100, Number(maxMessages) || 20) - 1));
+      .slice(-priorLimit);
 
     if (prior.length) {
       sections.push(`[Recent Conversation History]\n${prior.join('\n')}`);
     }
   }
 
-  const userBody = (extraUserText || formatMessageTextForContext(currentRecord) || '').trim();
+  const userBody = (extraUserText || formatMessageTextForContext(currentRecord, { includeGroupSender: isGroupJid(currentRecord?.jid) }) || '').trim();
   if (!sections.length) return userBody;
   sections.push(`[Latest User Message]\n${userBody}`);
-  return sections.join('\n\n').slice(0, 24000);
+  return sections.join('\n\n');
+}
+
+function defaultPromptForAttachments(attachments = []) {
+  const kinds = new Set(
+    (attachments || []).map((a) => {
+      const t = String(a?.mediaType || '').toLowerCase();
+      const mime = String(a?.mimetype || '').split(';')[0].trim().toLowerCase();
+      if (t === 'ptt' || t === 'audio' || mime.startsWith('audio/')) return 'audio';
+      if (t === 'video' || mime.startsWith('video/')) return 'video';
+      if (t === 'image' || t === 'sticker' || mime.startsWith('image/')) return 'image';
+      return 'document';
+    })
+  );
+  if (kinds.size === 1) {
+    if (kinds.has('audio')) return 'The user sent a voice/audio message. Listen to it and reply naturally in the same language.';
+    if (kinds.has('video')) return 'The user sent a video. Watch and listen to it and reply naturally.';
+    if (kinds.has('image')) return 'The user sent an image. Look at it and reply naturally.';
+    if (kinds.has('document')) return 'The user sent a document. Review it and reply naturally.';
+  }
+  return 'The user sent media attachments. Review them and reply naturally.';
+}
+
+function isGeminiInlineMimeSupported(rawMime) {
+  const base = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (!base) return false;
+  if (base.startsWith('image/') || base.startsWith('audio/') || base.startsWith('video/')) return true;
+  return base === 'application/pdf' || base.startsWith('text/');
 }
 
 function extFromMime(mime) {
@@ -378,6 +427,10 @@ export class AIService {
 
     return {
       globalEnabled: false,
+      alwaysReplyAll: ['1', 'true', 'yes'].includes(String(this.env.AI_ALWAYS_REPLY || 'false').trim().toLowerCase()),
+      groupReplyEnabled: !['0', 'false', 'no'].includes(String(this.env.AI_GROUP_REPLY ?? 'true').trim().toLowerCase()),
+      forwardIncomingVoice: !['0', 'false', 'no'].includes(String(this.env.AI_FORWARD_VOICE ?? 'true').trim().toLowerCase()),
+      forwardIncomingMedia: !['0', 'false', 'no'].includes(String(this.env.AI_FORWARD_MEDIA ?? 'true').trim().toLowerCase()),
       aiProvider: envProvider,
       geminiApiKey: String(this.env.GEMINI_API_KEY || '').trim(),
       geminiKeyFromUi: false,
@@ -480,6 +533,10 @@ export class AIService {
 
     return {
       globalEnabled: Boolean(saved.globalEnabled),
+      alwaysReplyAll: typeof saved.alwaysReplyAll === 'boolean' ? saved.alwaysReplyAll : base.alwaysReplyAll,
+      groupReplyEnabled: typeof saved.groupReplyEnabled === 'boolean' ? saved.groupReplyEnabled : base.groupReplyEnabled,
+      forwardIncomingVoice: typeof saved.forwardIncomingVoice === 'boolean' ? saved.forwardIncomingVoice : base.forwardIncomingVoice,
+      forwardIncomingMedia: typeof saved.forwardIncomingMedia === 'boolean' ? saved.forwardIncomingMedia : base.forwardIncomingMedia,
       aiProvider: normalizeProvider(saved.aiProvider, base.aiProvider),
       geminiApiKey,
       geminiKeyFromUi: geminiKeyFromUi && Boolean(geminiApiKey),
@@ -516,9 +573,9 @@ export class AIService {
         : base.metaAiSeedHistoryOnFirstTurn,
       metaAiTimeoutSeconds,
       systemPrompt: typeof saved.systemPrompt === 'string' && saved.systemPrompt.trim()
-        ? saved.systemPrompt.trim().slice(0, 6000)
+        ? saved.systemPrompt.trim()
         : base.systemPrompt,
-      contextMessages: Math.max(4, Math.min(100, Number(saved.contextMessages) || base.contextMessages)),
+      contextMessages: normalizeContextMessages(saved.contextMessages, base.contextMessages),
       cooldownSeconds: Math.max(1, Math.min(60, Number(saved.cooldownSeconds) || base.cooldownSeconds)),
     };
   }
@@ -527,6 +584,10 @@ export class AIService {
     // Only persist secrets/URLs when explicitly entered via UI so env Config Var rotations stay live.
     return {
       globalEnabled: Boolean(settings.globalEnabled),
+      alwaysReplyAll: Boolean(settings.alwaysReplyAll),
+      groupReplyEnabled: Boolean(settings.groupReplyEnabled),
+      forwardIncomingVoice: Boolean(settings.forwardIncomingVoice),
+      forwardIncomingMedia: Boolean(settings.forwardIncomingMedia),
       aiProvider: normalizeProvider(settings.aiProvider, 'gemini'),
       geminiApiKey: settings.geminiKeyFromUi ? settings.geminiApiKey : '',
       geminiKeyFromUi: Boolean(settings.geminiKeyFromUi && settings.geminiApiKey),
@@ -597,6 +658,10 @@ export class AIService {
     const s = this.settings;
     return {
       globalEnabled: Boolean(s.globalEnabled),
+      alwaysReplyAll: Boolean(s.alwaysReplyAll),
+      groupReplyEnabled: Boolean(s.groupReplyEnabled),
+      forwardIncomingVoice: Boolean(s.forwardIncomingVoice),
+      forwardIncomingMedia: Boolean(s.forwardIncomingMedia),
       aiProvider: s.aiProvider,
       hasGeminiKey: Boolean(s.geminiApiKey),
       geminiKeyHint: maskSecret(s.geminiApiKey),
@@ -634,10 +699,20 @@ export class AIService {
     };
   }
 
+  isRecordMediaForwardEnabled(type) {
+    if (VOICE_MEDIA_TYPES.has(type)) return Boolean(this.settings.forwardIncomingVoice);
+    if (GENERAL_MEDIA_TYPES.has(type)) return Boolean(this.settings.forwardIncomingMedia);
+    return false;
+  }
+
   updateSettings(patch = {}) {
     const base = this.envDefaults();
     const next = { ...this.settings };
     if (typeof patch.globalEnabled === 'boolean') next.globalEnabled = patch.globalEnabled;
+    if (typeof patch.alwaysReplyAll === 'boolean') next.alwaysReplyAll = patch.alwaysReplyAll;
+    if (typeof patch.groupReplyEnabled === 'boolean') next.groupReplyEnabled = patch.groupReplyEnabled;
+    if (typeof patch.forwardIncomingVoice === 'boolean') next.forwardIncomingVoice = patch.forwardIncomingVoice;
+    if (typeof patch.forwardIncomingMedia === 'boolean') next.forwardIncomingMedia = patch.forwardIncomingMedia;
     if (typeof patch.aiProvider === 'string') {
       next.aiProvider = normalizeProvider(patch.aiProvider, next.aiProvider);
     }
@@ -775,11 +850,11 @@ export class AIService {
 
     // Shared settings
     if (typeof patch.systemPrompt === 'string') {
-      const sp = patch.systemPrompt.trim().slice(0, 6000);
+      const sp = patch.systemPrompt.trim();
       next.systemPrompt = sp || DEFAULT_SYSTEM_PROMPT;
     }
     if (patch.contextMessages !== undefined) {
-      next.contextMessages = Math.max(4, Math.min(100, Math.round(Number(patch.contextMessages) || 20)));
+      next.contextMessages = normalizeContextMessages(patch.contextMessages, 20);
     }
     if (patch.cooldownSeconds !== undefined) {
       next.cooldownSeconds = Math.max(1, Math.min(60, Math.round(Number(patch.cooldownSeconds) || 2)));
@@ -875,7 +950,13 @@ export class AIService {
     const buildBody = (inlineSystem) => {
       const bodyContents = inlineSystem
         ? contents.map((c, i) => (i === 0 && systemPrompt
-          ? { role: c.role, parts: [{ text: `Instructions:\n${systemPrompt}\n\nMessage:\n${c.parts[0].text}` }] }
+          ? {
+              role: c.role,
+              parts: [
+                { text: `Instructions:\n${systemPrompt}\n\nMessage:\n${c.parts?.[0]?.text || ''}` },
+                ...(Array.isArray(c.parts) ? c.parts.slice(1) : []),
+              ],
+            }
           : c))
         : contents;
       const generationConfig = { maxOutputTokens: tokens };
@@ -942,7 +1023,7 @@ export class AIService {
     return { text: text ? text.slice(0, 3500) : null, finishReason, model: cleanModel };
   }
 
-  async generateChatReply(historyMessages, { aiContext = null, currentRecord = null } = {}) {
+  async generateChatReply(historyMessages, { aiContext = null, currentRecord = null, attachments = [] } = {}) {
     const apiKey = this.settings.geminiApiKey;
     if (!apiKey) {
       const err = new Error('Google Gemini API key is not configured.');
@@ -955,6 +1036,33 @@ export class AIService {
       maxMessages: this.settings.contextMessages,
       currentRecord,
     });
+
+    const inlineParts = [];
+    for (const att of (attachments || []).slice(0, MAX_AI_ATTACHMENTS_PER_TURN)) {
+      if (!att?.buffer || !att.buffer.length || att.buffer.length > MAX_GEMINI_INLINE_MEDIA_BYTES) continue;
+      const cleanMime = String(att.mimetype || '').split(';')[0].trim().toLowerCase();
+      if (!isGeminiInlineMimeSupported(cleanMime)) continue;
+      inlineParts.push({
+        inlineData: {
+          mimeType: cleanMime,
+          data: att.buffer.toString('base64'),
+        },
+      });
+    }
+
+    if (inlineParts.length) {
+      const fallbackText = defaultPromptForAttachments(attachments);
+      if (!contents.length || contents[contents.length - 1].role !== 'user') {
+        contents.push({ role: 'user', parts: [{ text: fallbackText }, ...inlineParts] });
+      } else {
+        const lastParts = contents[contents.length - 1].parts;
+        if (lastParts[0] && typeof lastParts[0].text === 'string' && !(currentRecord?.text && currentRecord.text.trim())) {
+          lastParts[0].text = `${lastParts[0].text}\n${fallbackText}`;
+        }
+        lastParts.push(...inlineParts);
+      }
+    }
+
     if (!contents.length) return { text: null, finishReason: 'EMPTY_HISTORY', model: this.settings.aiModel };
 
     return this.callGenerateContent({
@@ -964,7 +1072,35 @@ export class AIService {
       systemPrompt: this.settings.systemPrompt,
       thinkingLevel: this.settings.thinkingLevel,
       googleSearch: this.settings.googleSearch,
+      timeoutMs: inlineParts.length ? 65000 : undefined,
     });
+  }
+
+  async aiStudioFetchMultipart(url, { apiKey = '', formData, timeoutMs = 60000 } = {}) {
+    const headers = { Accept: 'application/json' };
+    if (apiKey) headers['X-API-Key'] = apiKey;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: formData,
+        signal: controller.signal,
+      });
+      const data = await resp.json().catch(() => ({}));
+      return { resp, data };
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        const tErr = new Error(`Media upload request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+        tErr.statusCode = 504;
+        throw tErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async aiStudioFetchJson(url, { method = 'GET', apiKey = '', body = null, timeoutMs = 15000 } = {}) {
@@ -1052,6 +1188,9 @@ export class AIService {
     imageFormat = 'webp',
     filePrefix = 'ai-studio',
     serviceName = 'AI Studio',
+    attachments = [],
+    mediaEndpoint = '/api/chat/start-media',
+    fallbackMediaEndpoint = '/api/chat/upload/start',
   }) {
     const cleanBase = normalizeServerUrl(baseUrl);
     if (!cleanBase) {
@@ -1060,25 +1199,70 @@ export class AIService {
       throw err;
     }
 
-    const payload = {
-      prompt,
-      new_chat: Boolean(newChat),
-      include_images: Boolean(includeImages),
-      image_format: imageFormat || 'webp',
-    };
-    if (!newChat && chatUrl) payload.chat_url = chatUrl;
     const cleanModel = sanitizeAiStudioModel(model);
-    if (cleanModel) payload.model = cleanModel;
+    const validAttachments = (Array.isArray(attachments) ? attachments : [])
+      .filter((a) => a && Buffer.isBuffer(a.buffer) && a.buffer.length > 0 && a.buffer.length <= MAX_UPLOAD_MEDIA_BYTES)
+      .slice(0, MAX_AI_ATTACHMENTS_PER_TURN);
 
-    const startRes = await this.aiStudioFetchJson(`${cleanBase}/api/chat/start`, {
-      method: 'POST',
-      apiKey,
-      body: payload,
-      timeoutMs: 20000,
-    });
+    const buildMediaForm = () => {
+      const form = new FormData();
+      form.append('prompt', String(prompt || ''));
+      form.append('new_chat', newChat ? 'true' : 'false');
+      form.append('include_images', includeImages ? 'true' : 'false');
+      form.append('image_format', imageFormat || 'webp');
+      if (!newChat && chatUrl) form.append('chat_url', String(chatUrl));
+      if (cleanModel) form.append('model', cleanModel);
+      for (let i = 0; i < validAttachments.length; i++) {
+        const att = validAttachments[i];
+        const cleanMime = String(att.mimetype || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream';
+        const safeName = String(att.fileName || `attachment-${i}.bin`).trim() || `attachment-${i}.bin`;
+        form.append('files', new Blob([att.buffer], { type: cleanMime }), safeName);
+      }
+      return form;
+    };
+
+    let startRes;
+    let usedEndpoint = '/api/chat/start';
+    if (validAttachments.length > 0) {
+      usedEndpoint = mediaEndpoint || '/api/chat/start-media';
+      startRes = await this.aiStudioFetchMultipart(`${cleanBase}${usedEndpoint}`, {
+        apiKey,
+        formData: buildMediaForm(),
+        timeoutMs: 60000,
+      });
+      if (
+        !startRes.resp.ok &&
+        (startRes.resp.status === 404 || startRes.resp.status === 405) &&
+        fallbackMediaEndpoint &&
+        fallbackMediaEndpoint !== usedEndpoint
+      ) {
+        usedEndpoint = fallbackMediaEndpoint;
+        startRes = await this.aiStudioFetchMultipart(`${cleanBase}${usedEndpoint}`, {
+          apiKey,
+          formData: buildMediaForm(),
+          timeoutMs: 60000,
+        });
+      }
+    } else {
+      const payload = {
+        prompt,
+        new_chat: Boolean(newChat),
+        include_images: Boolean(includeImages),
+        image_format: imageFormat || 'webp',
+      };
+      if (!newChat && chatUrl) payload.chat_url = chatUrl;
+      if (cleanModel) payload.model = cleanModel;
+
+      startRes = await this.aiStudioFetchJson(`${cleanBase}/api/chat/start`, {
+        method: 'POST',
+        apiKey,
+        body: payload,
+        timeoutMs: 20000,
+      });
+    }
     if (!startRes.resp.ok) {
       const detail = startRes.data?.detail || startRes.data?.error || `HTTP ${startRes.resp.status}`;
-      const err = new Error(`${serviceName} /api/chat/start failed (HTTP ${startRes.resp.status}): ${detail}`);
+      const err = new Error(`${serviceName} ${usedEndpoint} failed (HTTP ${startRes.resp.status}): ${detail}`);
       err.statusCode = startRes.resp.status >= 400 && startRes.resp.status < 600 ? startRes.resp.status : 502;
       throw err;
     }
@@ -1179,6 +1363,7 @@ export class AIService {
     currentRecord,
     excludeIds = null,
     extraUserText = '',
+    attachments = [],
     aiContext = null,
     getChatContext = null,
     updateChatContext = null,
@@ -1231,6 +1416,12 @@ export class AIService {
         recoveredFromUnsavedSwitch = true;
       }
 
+      const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+      const baseUserText = (extraUserText || formatMessageTextForContext(currentRecord, { includeGroupSender: isGroupJid(jid) }) || '').trim();
+      const effectiveExtraUserText = hasAttachments && !(currentRecord?.text && currentRecord.text.trim()) && !extraUserText
+        ? (baseUserText ? `${baseUserText}\n${defaultPromptForAttachments(attachments)}` : defaultPromptForAttachments(attachments))
+        : extraUserText;
+
       const prompt = newChat
         ? buildAiStudioFirstTurnPrompt({
             systemPrompt: this.settings.systemPrompt,
@@ -1241,11 +1432,11 @@ export class AIService {
             maxMessages: this.settings.contextMessages,
             currentRecord,
             excludeIds,
-            extraUserText,
+            extraUserText: effectiveExtraUserText,
           })
-        : (extraUserText || formatMessageTextForContext(currentRecord) || '').trim();
+        : (effectiveExtraUserText || baseUserText || (hasAttachments ? defaultPromptForAttachments(attachments) : '')).trim();
 
-      if (!prompt) {
+      if (!prompt && !hasAttachments) {
         return { text: null, images: [], conversationId: savedCid, model: prevModel || configuredModel || 'active', newChat };
       }
 
@@ -1259,6 +1450,9 @@ export class AIService {
           model: sendModel,
           timeoutSec: this.settings.aiStudioTimeoutSeconds,
           includeImages: true,
+          attachments,
+          mediaEndpoint: '/api/chat/upload/start',
+          fallbackMediaEndpoint: '/api/chat/start-media',
         });
 
         const nextCid = res.conversationId || (newChat ? null : savedCid) || null;
@@ -1300,6 +1494,7 @@ export class AIService {
     currentRecord,
     excludeIds = null,
     extraUserText = '',
+    attachments = [],
     aiContext = null,
     getChatContext = null,
     updateMetaAiContext = null,
@@ -1347,6 +1542,12 @@ export class AIService {
         recoveredFromUnsavedSwitch = true;
       }
 
+      const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+      const baseUserText = (extraUserText || formatMessageTextForContext(currentRecord, { includeGroupSender: isGroupJid(jid) }) || '').trim();
+      const effectiveExtraUserText = hasAttachments && !(currentRecord?.text && currentRecord.text.trim()) && !extraUserText
+        ? (baseUserText ? `${baseUserText}\n${defaultPromptForAttachments(attachments)}` : defaultPromptForAttachments(attachments))
+        : extraUserText;
+
       const prompt = newChat
         ? buildAiStudioFirstTurnPrompt({
             systemPrompt: this.settings.systemPrompt,
@@ -1357,11 +1558,11 @@ export class AIService {
             maxMessages: this.settings.contextMessages,
             currentRecord,
             excludeIds,
-            extraUserText,
+            extraUserText: effectiveExtraUserText,
           })
-        : (extraUserText || formatMessageTextForContext(currentRecord) || '').trim();
+        : (effectiveExtraUserText || baseUserText || (hasAttachments ? defaultPromptForAttachments(attachments) : '')).trim();
 
-      if (!prompt) {
+      if (!prompt && !hasAttachments) {
         return { text: null, images: [], conversationId: savedCid, model: prevMode || configuredMode, newChat };
       }
 
@@ -1378,6 +1579,7 @@ export class AIService {
           imageFormat: 'jpeg',
           filePrefix: 'meta-ai',
           serviceName: 'Meta AI',
+          attachments,
         });
 
         const nextCid = res.conversationId || (newChat ? null : savedCid) || null;
@@ -1565,7 +1767,10 @@ export class AIService {
         }
 
         const latencyMs = Date.now() - started;
-        const statusSummary = `cookies=${cookiesConfigured ? (health.data.cookies_source || 'ok') : 'MISSING'}, browser_ready=${Boolean(health.data.browser_ready)}, worker_busy=${Boolean(health.data.worker_busy)}, storage=${health.data.session_backend || 'unknown'}`;
+        const mediaCap = health.data.media_upload_supported
+          ? (health.data.ffmpeg_available ? 'img/video/audio' : 'img/mp4')
+          : 'text-only';
+        const statusSummary = `cookies=${cookiesConfigured ? (health.data.cookies_source || 'ok') : 'MISSING'}, browser_ready=${Boolean(health.data.browser_ready)}, media=${mediaCap}, worker_busy=${Boolean(health.data.worker_busy)}, storage=${health.data.session_backend || 'unknown'}`;
         const detail = runPromptTest
           ? `OK (${latencyMs} ms, thread=${conversationId || 'unsaved'}): ${statusSummary}`
           : `Connected in ${latencyMs} ms (${statusSummary}).`;
@@ -1750,6 +1955,7 @@ export class AIService {
       jid,
       record,
       getHistory,
+      getMedia = null,
       sendReply,
       sendMedia = null,
       getChatContext = null,
@@ -1761,8 +1967,15 @@ export class AIService {
     } = payload || {};
 
     if (!jid || !record?.id) return;
-    if (!record.text || !record.text.trim()) {
-      this.recordActivity({ status: 'skipped', jid, detail: 'Incoming message has no text.' });
+    const hasText = Boolean(record.text && record.text.trim());
+    const hasMedia = Boolean(
+      this.isRecordMediaForwardEnabled(record.type) &&
+      typeof getMedia === 'function' &&
+      FORWARDABLE_MEDIA_TYPES.has(record.type) &&
+      record.media
+    );
+    if (!hasText && !hasMedia) {
+      this.recordActivity({ status: 'skipped', jid, detail: 'Incoming message has no text or enabled voice/media.' });
       if (typeof onEvent === 'function') onEvent();
       return;
     }
@@ -1825,16 +2038,54 @@ export class AIService {
         const history = getHistory(jid);
         const aiContext = typeof getChatContext === 'function' ? getChatContext(jid) : null;
         const combinedUserText = currentBatch.length > 1
-          ? currentBatch.map((item) => formatMessageTextForContext(item.record)).filter(Boolean).join('\n')
+          ? currentBatch.map((item) => formatMessageTextForContext(item.record, { includeGroupSender: isGroupJid(jid) })).filter(Boolean).join('\n')
           : '';
 
-        if (provider === 'aistudio') {
+        const batchAttachments = [];
+        if (typeof getMedia === 'function') {
+          for (const item of currentBatch) {
+            if (batchAttachments.length >= MAX_AI_ATTACHMENTS_PER_TURN) break;
+            const rec = item.record;
+            if (!rec?.id || !this.isRecordMediaForwardEnabled(rec.type) || !rec.media) continue;
+            try {
+              const dl = await getMedia(jid, rec.id);
+              if (dl && Buffer.isBuffer(dl.buffer) && dl.buffer.length > 0 && dl.buffer.length <= MAX_UPLOAD_MEDIA_BYTES) {
+                batchAttachments.push({
+                  buffer: dl.buffer,
+                  mimetype: dl.mimetype || rec.media.mimetype || 'application/octet-stream',
+                  fileName: dl.fileName || rec.fileName || `${rec.type}-${rec.id}.bin`,
+                  mediaType: rec.type,
+                });
+              }
+            } catch (mediaErr) {
+              this.recordActivity({
+                status: 'skipped',
+                provider,
+                jid,
+                detail: `Could not download incoming ${rec.type}: ${mediaErr?.message || mediaErr}`,
+              });
+              if (typeof onEvent === 'function') onEvent();
+            }
+          }
+        }
+
+        const batchHasText = currentBatch.some((item) => Boolean(item.record?.text && item.record.text.trim()));
+        if (!batchHasText && !batchAttachments.length) {
+          this.recordActivity({
+            status: 'skipped',
+            provider,
+            jid,
+            detail: 'No readable text, voice, or media attachment available to send to AI.',
+          });
+          if (typeof onEvent === 'function') onEvent();
+        } else if (provider === 'aistudio') {
           const res = await this.generateAiStudioReply({
             jid,
             historyMessages: history,
             currentRecord: latestRecord,
             excludeIds: currentBatch.map((item) => item.record.id),
             extraUserText: combinedUserText,
+            attachments: batchAttachments,
             aiContext,
             getChatContext,
             updateChatContext,
@@ -1871,12 +2122,13 @@ export class AIService {
             const threadTag = res.conversationId ? `thread=${res.conversationId.slice(0, 10)}…` : 'thread=live';
             const recoveryTag = res.recoveredFromUnsavedSwitch ? ' [fresh seeded]' : '';
             const imgTag = res.images?.length ? `, ${res.images.length} img` : '';
+            const upTag = batchAttachments.length ? `, +${batchAttachments.length} media` : '';
             this.recordActivity({
               status: 'sent',
               provider: 'aistudio',
               jid,
               model: res.model,
-              detail: `Replied (${(res.text || '').length} chars${imgTag}, ${threadTag}${recoveryTag}) in ${now - started} ms.`,
+              detail: `Replied (${(res.text || '').length} chars${imgTag}${upTag}, ${threadTag}${recoveryTag}) in ${now - started} ms.`,
             });
             if (typeof onEvent === 'function') onEvent();
           }
@@ -1887,6 +2139,7 @@ export class AIService {
             currentRecord: latestRecord,
             excludeIds: currentBatch.map((item) => item.record.id),
             extraUserText: combinedUserText,
+            attachments: batchAttachments,
             aiContext,
             getChatContext,
             updateMetaAiContext,
@@ -1923,18 +2176,23 @@ export class AIService {
             const threadTag = res.conversationId ? `thread=${res.conversationId.slice(0, 10)}…` : 'thread=live';
             const recoveryTag = res.recoveredFromUnsavedSwitch ? ' [fresh seeded]' : '';
             const imgTag = res.images?.length ? `, ${res.images.length} img` : '';
+            const upTag = batchAttachments.length ? `, +${batchAttachments.length} media` : '';
             this.recordActivity({
               status: 'sent',
               provider: 'metaai',
               jid,
               model: res.model,
-              detail: `Replied (${(res.text || '').length} chars${imgTag}, ${threadTag}${recoveryTag}) in ${now - started} ms.`,
+              detail: `Replied (${(res.text || '').length} chars${imgTag}${upTag}, ${threadTag}${recoveryTag}) in ${now - started} ms.`,
             });
             if (typeof onEvent === 'function') onEvent();
           }
         } else {
           if (typeof ensureGeminiSessionId === 'function') ensureGeminiSessionId(jid);
-          const res = await this.generateChatReply(history, { aiContext, currentRecord: latestRecord });
+          const res = await this.generateChatReply(history, {
+            aiContext,
+            currentRecord: latestRecord,
+            attachments: batchAttachments,
+          });
           if (!res?.text) {
             this.recordActivity({
               status: 'error',
@@ -1950,12 +2208,13 @@ export class AIService {
             this.recentReplyTimes.push(now);
             this.lastReplyByChat.set(jid, now);
             const batchedNote = currentBatch.length > 1 ? `, ${currentBatch.length} msgs` : '';
+            const upTag = batchAttachments.length ? `, +${batchAttachments.length} media` : '';
             this.recordActivity({
               status: 'sent',
               provider: 'gemini',
               jid,
               model: res.model,
-              detail: `Replied (${res.text.length} chars${batchedNote}) in ${now - started} ms.`,
+              detail: `Replied (${res.text.length} chars${batchedNote}${upTag}) in ${now - started} ms.`,
             });
             if (typeof onEvent === 'function') onEvent();
           }

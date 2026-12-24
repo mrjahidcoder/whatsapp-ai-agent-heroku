@@ -75,6 +75,26 @@
       "value": "gemini",
       "required": false
     },
+    "AI_ALWAYS_REPLY": {
+      "description": "Optional: set to 'true' to automatically reply with AI to all incoming chats (including new contacts & groups) when Master Switch is enabled.",
+      "value": "false",
+      "required": false
+    },
+    "AI_GROUP_REPLY": {
+      "description": "Optional: set to 'true' (default) to allow AI auto-reply in WhatsApp group chats, or 'false' to disable group AI replies.",
+      "value": "true",
+      "required": false
+    },
+    "AI_FORWARD_VOICE": {
+      "description": "Optional: set to 'true' (default) to forward incoming WhatsApp voice notes (ptt) and audio files to AI (Gemini, AI Studio, or Meta AI).",
+      "value": "true",
+      "required": false
+    },
+    "AI_FORWARD_MEDIA": {
+      "description": "Optional: set to 'true' (default) to forward incoming WhatsApp images, videos, video notes, stickers, and documents to AI (Gemini, AI Studio, or Meta AI).",
+      "value": "true",
+      "required": false
+    },
     "AISTUDIO_API_URL": {
       "description": "Optional: Base URL of your deployed ai-studio-api Heroku server (e.g. https://your-aistudio-app.herokuapp.com). Can also be set in the dashboard AI Settings modal.",
       "required": false

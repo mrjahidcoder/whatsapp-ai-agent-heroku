@@ -298,7 +298,39 @@
         <input type="checkbox" id="ai-global-enabled">
         <div>
           <strong>Enable AI Auto-Reply (Master Switch)</strong>
-          <span>Only replies to incoming 1-on-1 chats explicitly switched to <strong>AI</strong> mode. Groups and bots are never auto-replied.</span>
+          <span>Master on/off switch for AI auto-replies across 1-on-1 and group chats. Bots and self-chat are never auto-replied.</span>
+        </div>
+      </label>
+
+      <label class="switch-row" style="margin-top:10px;">
+        <input type="checkbox" id="ai-always-reply">
+        <div>
+          <strong>Always Reply from AI</strong>
+          <span>Automatically reply with AI to all incoming chats (including new contacts &amp; groups) without turning on each chat one by one. You can still switch any individual chat to <strong>Human</strong>.</span>
+        </div>
+      </label>
+
+      <label class="switch-row" style="margin-top:10px;">
+        <input type="checkbox" id="ai-group-reply" checked>
+        <div>
+          <strong>Enable AI Reply in Group Chats</strong>
+          <span>Allow AI to auto-reply to messages in WhatsApp groups (works with both per-group <strong>AI</strong> mode and <strong>Always Reply from AI</strong>).</span>
+        </div>
+      </label>
+
+      <label class="switch-row" style="margin-top:10px;">
+        <input type="checkbox" id="ai-forward-voice" checked>
+        <div>
+          <strong>Send WhatsApp Voice &amp; Audio to AI</strong>
+          <span>Automatically forward incoming WhatsApp voice messages (<code>ptt</code>) and audio files to AI (Gemini, AI Studio, or Meta AI) so AI can listen and reply.</span>
+        </div>
+      </label>
+
+      <label class="switch-row" style="margin-top:10px;">
+        <input type="checkbox" id="ai-forward-media" checked>
+        <div>
+          <strong>Send WhatsApp Media (Image, Video, Sticker, Document) to AI</strong>
+          <span>Automatically forward incoming WhatsApp photos, videos, video notes, stickers, and documents to AI (Gemini, AI Studio, or Meta AI) when replying.</span>
         </div>
       </label>
 
@@ -320,7 +352,7 @@
             <input type="password" class="text-input" id="ai-gemini-key" placeholder="AIza... (leave blank to keep saved)">
             <button type="button" class="btn btn-secondary" id="ai-gemini-clear-btn">Clear</button>
           </div>
-          <div class="hint">Stored server-side only (PostgreSQL on Heroku, never exposed back to the browser). Keeps multi-turn context per 1-on-1 chat.</div>
+          <div class="hint">Stored server-side only (PostgreSQL on Heroku, never exposed back to the browser). Keeps multi-turn context per chat (1-on-1 &amp; groups).</div>
         </div>
         <div class="form-row-2 field-block">
           <div>
@@ -362,7 +394,7 @@
             <input type="url" class="text-input" id="ai-studio-url" placeholder="https://your-aistudio-app.herokuapp.com">
             <button type="button" class="btn btn-secondary" id="ai-studio-url-clear-btn">Clear</button>
           </div>
-          <div class="hint">Your deployed <code>ai-studio-api</code> URL (no trailing slash). Uses async <code>/api/chat/start</code> + polling and persists each contact&apos;s <code>conversation_id</code> in PostgreSQL.</div>
+          <div class="hint">Your deployed <code>ai-studio-api</code> URL (no trailing slash). Uses async <code>/api/chat/start</code> &amp; <code>/api/chat/upload/start</code> + polling, supports voice/media forwarding, and persists each contact&apos;s <code>conversation_id</code> in PostgreSQL.</div>
         </div>
         <div class="field-block">
           <label class="field-label" for="ai-studio-key">Client API Key (X-API-Key) <span id="ai-studio-key-status" class="key-status"></span></label>
@@ -416,7 +448,7 @@
             <input type="url" class="text-input" id="ai-metaai-url" placeholder="https://your-metaai-app.herokuapp.com">
             <button type="button" class="btn btn-secondary" id="ai-metaai-url-clear-btn">Clear</button>
           </div>
-          <div class="hint">Your deployed <code>metaai-api</code> URL (no trailing slash). Uses async <code>/api/chat/start</code> + polling, persists each contact&apos;s Meta AI <code>conversation_id</code> in PostgreSQL, and forwards generated images to WhatsApp.</div>
+          <div class="hint">Your deployed <code>metaai-api</code> URL (no trailing slash). Uses async <code>/api/chat/start</code> &amp; <code>/api/chat/start-media</code> + polling, uploads incoming images/videos/audio/docs to Meta AI, persists each contact&apos;s Meta AI <code>conversation_id</code> in PostgreSQL, and forwards generated images to WhatsApp.</div>
         </div>
         <div class="field-block">
           <label class="field-label" for="ai-metaai-key">Client API Key (X-API-Key) <span id="ai-metaai-key-status" class="key-status"></span></label>
@@ -469,12 +501,12 @@
         <h4>Conversation &amp; Test</h4>
         <div class="field-block">
           <label class="field-label" for="ai-system-prompt">System Prompt</label>
-          <textarea class="textarea-input" id="ai-system-prompt" rows="4" maxlength="6000"></textarea>
+          <textarea class="textarea-input" id="ai-system-prompt" rows="4"></textarea>
         </div>
         <div class="form-row-2 field-block">
           <div>
-            <label class="field-label" for="ai-context-msgs">Context Messages (4–100)</label>
-            <input type="number" class="text-input" id="ai-context-msgs" min="4" max="100" value="20">
+            <label class="field-label" for="ai-context-msgs">Context Messages (1–1000)</label>
+            <input type="number" class="text-input" id="ai-context-msgs" min="1" max="1000" value="20">
           </div>
           <div>
             <label class="field-label" for="ai-cooldown">Cooldown (seconds)</label>

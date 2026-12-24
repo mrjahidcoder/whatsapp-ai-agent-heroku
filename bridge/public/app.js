@@ -336,15 +336,29 @@
     $('me-avatar').style.background = colorFor(user.id || name);
   }
 
+  function isChatEligibleForAi(chat) {
+    return Boolean(chat && !chat.isBot && chat.jid !== '13135550002@s.whatsapp.net');
+  }
+
+  function isChatEffectiveAi(chat) {
+    if (!isChatEligibleForAi(chat)) return false;
+    var s = state.aiSettings;
+    if (s && s.alwaysReplyAll) {
+      if (chat.isGroup && s.groupReplyEnabled === false) return chat.aiMode === 'ai';
+      return !chat.aiManualHuman;
+    }
+    return chat.aiMode === 'ai';
+  }
+
   function updateChatModeToggle(chat) {
     var wrap = $('chat-mode-toggle');
-    var eligible = chat && !chat.isGroup && !chat.isBot && chat.jid !== '13135550002@s.whatsapp.net';
+    var eligible = isChatEligibleForAi(chat);
     wrap.classList.toggle('hidden', !eligible);
     if (!eligible) {
       updateAiStatusBanner(null);
       return;
     }
-    var mode = chat.aiMode === 'ai' ? 'ai' : 'human';
+    var mode = isChatEffectiveAi(chat) ? 'ai' : 'human';
     wrap.querySelectorAll('.mode-btn').forEach(function (b) {
       var m = b.getAttribute('data-mode');
       b.classList.toggle('active', m === mode);
@@ -371,7 +385,7 @@
       var c = state.chats[i];
       var isActive = c.jid === state.activeJid;
       var unread = c.unreadCount > 0;
-      var aiOn = !c.isGroup && !c.isBot && c.aiMode === 'ai';
+      var aiOn = isChatEffectiveAi(c) && (!c.isGroup || !state.aiSettings || state.aiSettings.groupReplyEnabled !== false);
       html += '<button type="button" class="chat-item' + (isActive ? ' active' : '') + '" data-jid="' + escapeHtml(c.jid) + '">' +
         '<div class="avatar" style="background:' + colorFor(c.jid) + ';">' + escapeHtml(initialsFor(c.name)) + '</div>' +
         '<div class="chat-meta">' +
@@ -695,7 +709,7 @@
         loadChats(force);
         if (state.activeJid) loadMessages(state.activeJid, force, force);
         if (force && !state.aiSettings) loadAiSettings();
-        else if (state.revision !== prevRev && state.activeChat && state.activeChat.aiMode === 'ai') loadAiSettings();
+        else if (state.revision !== prevRev && state.activeChat && isChatEffectiveAi(state.activeChat)) loadAiSettings();
         schedulePoll(state.activeChat && state.activeChat.isBot ? 1500 : 3000);
       } else {
         showOnlyView('setup-view');
@@ -717,7 +731,8 @@
     return apiFetch('ai/settings').then(function (res) {
       if (res.ok && res.data) {
         state.aiSettings = res.data;
-        updateAiStatusBanner();
+        updateChatModeToggle(state.activeChat);
+        renderChats();
       }
     }).catch(function () {});
   }
@@ -768,7 +783,7 @@
   function updateAiStatusBanner(chatOverride) {
     var banner = $('ai-status-banner');
     var chat = chatOverride !== undefined ? chatOverride : state.activeChat;
-    if (!chat || chat.aiMode !== 'ai' || chat.isGroup || chat.isBot || chat.jid === '13135550002@s.whatsapp.net') {
+    if (!isChatEffectiveAi(chat)) {
       banner.classList.add('hidden');
       banner.classList.remove('warn', 'error', 'ok');
       return;
@@ -784,10 +799,16 @@
     var isStudio = s.aiProvider === 'aistudio';
     var isMeta = s.aiProvider === 'metaai';
     var ctx = chat.aiContext || {};
+    var prefix = (s.alwaysReplyAll ? 'Always AI · ' : '') + (chat.isGroup ? 'Group · ' : '');
     banner.classList.remove('hidden', 'warn', 'error', 'ok');
     resetBtn.classList.remove('hidden');
 
-    if (isStudio && !s.aiStudioUrl) {
+    if (chat.isGroup && s.groupReplyEnabled === false) {
+      banner.classList.add('warn');
+      textEl.textContent = 'AI mode is ON for this group, but Group AI Reply is OFF in AI Settings.';
+      btnEl.textContent = 'Enable Groups';
+      btnEl.setAttribute('data-action', 'enable-groups');
+    } else if (isStudio && !s.aiStudioUrl) {
       banner.classList.add('warn');
       textEl.textContent = 'AI mode is ON, but AI Studio API Server URL is not configured.';
       btnEl.textContent = 'Configure';
@@ -804,7 +825,7 @@
       btnEl.setAttribute('data-action', 'settings');
     } else if (!s.globalEnabled) {
       banner.classList.add('warn');
-      textEl.textContent = 'AI mode is ON, but Master Switch is OFF — AI will not reply yet.';
+      textEl.textContent = (s.alwaysReplyAll ? 'Always Reply from AI is ON' : 'AI mode is ON') + ', but Master Switch is OFF — AI will not reply yet.';
       btnEl.textContent = 'Turn On Now';
       btnEl.setAttribute('data-action', 'enable');
     } else if (isStudio && ctx.aiStudioLastError) {
@@ -830,7 +851,7 @@
         ? 'Thread ' + ctx.aiStudioConversationId.slice(0, 10) + '… (' + (ctx.aiStudioTurns || 0) + 't)'
         : (ctx.aiStudioHasServerTurn ? 'Live thread (unsaved ID)' : 'New thread on next msg');
       var modelLabel = ctx.aiStudioModel || s.aiStudioModel || 'active model';
-      textEl.textContent = 'AI Studio API (' + modelLabel + ') · ' + threadLabel;
+      textEl.textContent = prefix + 'AI Studio API (' + modelLabel + ') · ' + threadLabel;
       btnEl.textContent = 'Settings';
       btnEl.setAttribute('data-action', 'settings');
     } else if (isMeta) {
@@ -839,13 +860,14 @@
         ? 'Thread ' + ctx.metaAiConversationId.slice(0, 10) + '… (' + (ctx.metaAiTurns || 0) + 't)'
         : (ctx.metaAiHasServerTurn ? 'Live thread (unsaved ID)' : 'New thread on next msg');
       var metaModeLabel = ctx.metaAiMode || s.metaAiMode || 'instant';
-      textEl.textContent = 'Meta AI API (' + metaModeLabel + ') · ' + metaThreadLabel;
+      textEl.textContent = prefix + 'Meta AI API (' + metaModeLabel + ') · ' + metaThreadLabel;
       btnEl.textContent = 'Settings';
       btnEl.setAttribute('data-action', 'settings');
     } else {
       banner.classList.add('ok');
       var sessionLabel = ctx.geminiSessionId ? ' · Session ' + ctx.geminiSessionId.slice(0, 8) : '';
-      textEl.textContent = 'Gemini API (' + s.aiModel + ') · Context window: ' + (s.contextMessages || 20) + ' msgs' + sessionLabel;
+      var ctxCount = s.contextMessages || 20;
+      textEl.textContent = prefix + 'Gemini API (' + s.aiModel + ') · Context window: ' + ctxCount + (ctxCount === 1 ? ' msg' : ' msgs') + sessionLabel;
       btnEl.textContent = 'Settings';
       btnEl.setAttribute('data-action', 'settings');
     }
@@ -942,6 +964,10 @@
     state.clearMetaAiUrl = false;
     state.clearMetaAiKey = false;
     $('ai-global-enabled').checked = Boolean(s.globalEnabled);
+    $('ai-always-reply').checked = Boolean(s.alwaysReplyAll);
+    $('ai-group-reply').checked = s.groupReplyEnabled !== false;
+    $('ai-forward-voice').checked = s.forwardIncomingVoice !== false;
+    $('ai-forward-media').checked = s.forwardIncomingMedia !== false;
     switchAiProviderTab(s.aiProvider || 'gemini');
 
     $('ai-gemini-key').value = '';
@@ -1295,16 +1321,25 @@
     var mode = btn.getAttribute('data-mode');
     apiFetch('chats/mode', { method: 'POST', body: { jid: state.activeJid, mode: mode } }).then(function (res) {
       if (!res.ok) { showToast(res.error || 'Could not update mode.', true); return; }
-      if (state.activeChat) state.activeChat.aiMode = res.data.mode;
+      var isPaused = Boolean(res.data.aiManualHuman);
+      if (state.activeChat) {
+        state.activeChat.aiMode = res.data.mode;
+        state.activeChat.aiManualHuman = isPaused;
+      }
       for (var i = 0; i < state.chats.length; i++) {
-        if (state.chats[i].jid === state.activeJid) state.chats[i].aiMode = res.data.mode;
+        if (state.chats[i].jid === state.activeJid) {
+          state.chats[i].aiMode = res.data.mode;
+          state.chats[i].aiManualHuman = isPaused;
+        }
       }
       updateChatModeToggle(state.activeChat);
       renderChats();
       if (res.data.mode === 'ai') {
         if (res.data.aiContext && state.activeChat) state.activeChat.aiContext = res.data.aiContext;
         updateAiStatusBanner(state.activeChat);
-        if (!res.data.hasActiveProviderConfig) {
+        if (state.activeChat && state.activeChat.isGroup && res.data.groupReplyEnabled === false) {
+          showToast('AI mode saved — enable Group AI Reply in AI Settings to activate.');
+        } else if (!res.data.hasActiveProviderConfig) {
           var missMsg = res.data.aiProvider === 'aistudio'
             ? 'AI mode saved — configure your AI Studio API Server URL in AI Settings.'
             : (res.data.aiProvider === 'metaai'
@@ -1317,7 +1352,7 @@
           showToast('AI auto-reply ON for this chat.');
         }
       } else {
-        showToast('Switched to Human mode.');
+        showToast(res.data.alwaysReplyAll ? 'AI paused for this chat (Human mode override).' : 'Switched to Human mode.');
       }
     }).catch(function () {
       showToast('Failed to update chat mode.', true);
@@ -1339,7 +1374,7 @@
         }
         var added = (res.data && res.data.added) || 0;
         if (added > 0) {
-          state.msgLimit = Math.min(500, state.msgLimit + added);
+          state.msgLimit = Math.min(1000, state.msgLimit + added);
           showToast('Loaded ' + added + ' older message' + (added === 1 ? '' : 's') + '.');
           loadMessages(targetJid, true, false);
         } else {
@@ -1538,13 +1573,30 @@
       apiFetch('ai/settings', { method: 'POST', body: { globalEnabled: true } }).then(function (res) {
         if (!res.ok) { showToast(res.error || 'Could not enable AI auto-reply.', true); return; }
         state.aiSettings = res.data;
-        updateAiStatusBanner();
+        updateChatModeToggle(state.activeChat);
+        renderChats();
         showToast('AI auto-reply Master Switch enabled.');
       }).catch(function () {
         showToast('Network error while enabling AI auto-reply.', true);
       });
+    } else if (action === 'enable-groups') {
+      apiFetch('ai/settings', { method: 'POST', body: { groupReplyEnabled: true } }).then(function (res) {
+        if (!res.ok) { showToast(res.error || 'Could not enable Group AI Reply.', true); return; }
+        state.aiSettings = res.data;
+        updateChatModeToggle(state.activeChat);
+        renderChats();
+        showToast('Group AI Reply enabled.');
+      }).catch(function () {
+        showToast('Network error while enabling Group AI Reply.', true);
+      });
     } else {
       openAiSettings();
+    }
+  });
+
+  $('ai-always-reply').addEventListener('change', function () {
+    if ($('ai-always-reply').checked && !$('ai-global-enabled').checked) {
+      $('ai-global-enabled').checked = true;
     }
   });
 
@@ -1752,6 +1804,10 @@
     btn.disabled = true;
     var payload = {
       globalEnabled: $('ai-global-enabled').checked,
+      alwaysReplyAll: $('ai-always-reply').checked,
+      groupReplyEnabled: $('ai-group-reply').checked,
+      forwardIncomingVoice: $('ai-forward-voice').checked,
+      forwardIncomingMedia: $('ai-forward-media').checked,
       aiProvider: provider,
       thinkingLevel: $('ai-thinking-level').value,
       googleSearch: $('ai-google-search').checked,
@@ -1782,10 +1838,17 @@
     var mKey = $('ai-metaai-key').value.trim();
     if (mKey) { payload.metaAiApiKey = mKey; payload.clearMetaAiKey = false; }
 
+    var prevAlways = Boolean(state.aiSettings && state.aiSettings.alwaysReplyAll);
     apiFetch('ai/settings', { method: 'POST', body: payload }).then(function (res) {
       if (!res.ok) { showToast(res.error || 'Could not save settings.', true); return; }
       state.aiSettings = res.data;
-      updateAiStatusBanner();
+      if (!prevAlways && res.data.alwaysReplyAll) {
+        if (state.activeChat) state.activeChat.aiManualHuman = false;
+        for (var i = 0; i < state.chats.length; i++) state.chats[i].aiManualHuman = false;
+      }
+      updateChatModeToggle(state.activeChat);
+      renderChats();
+      loadChats(true);
       closeModal('ai-settings-modal');
       showToast('AI settings saved.');
     }).catch(function () {

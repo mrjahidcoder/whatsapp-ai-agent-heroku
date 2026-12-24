@@ -9,6 +9,7 @@ import express from 'express';
 import { applyBaileysPatches } from './patch-baileys.mjs';
 import { AIService } from './ai.js';
 import { PostgresStorage } from './pg.js';
+import { isGroupJid } from './store.js';
 
 // Patch Baileys before loading wa.js (so @whiskeysockets/baileys imports the patched modules)
 applyBaileysPatches();
@@ -286,6 +287,13 @@ function requireAuth(req, res, next) {
 
 const aiService = new AIService({ dataDir: DATA_DIR, env: process.env, db });
 
+function isChatAiAutoReplyActive(targetJid) {
+  const s = aiService.settings;
+  if (isGroupJid(targetJid) && !s.groupReplyEnabled) return false;
+  if (s.alwaysReplyAll) return !bridge.store.isChatAiPaused(targetJid);
+  return bridge.store.getChatAiMode(targetJid) === 'ai';
+}
+
 const bridge = new WhatsAppBridge({
   authDir: AUTH_DIR,
   dataDir: DATA_DIR,
@@ -295,22 +303,47 @@ const bridge = new WhatsAppBridge({
   onIncomingMessage: async ({ jid, record, rawType }) => {
     if (!jid || !record) return;
     const isSelf = bridge.user?.id === jid || (bridge.user?.lid && bridge.user.lid === jid);
-    const mode = bridge.store.getChatAiMode(jid);
+    const isGroup = isGroupJid(jid);
+    const senderIsSelf = Boolean(
+      isGroup &&
+      record.participant &&
+      (record.participant === bridge.user?.id || (bridge.user?.lid && record.participant === bridge.user.lid))
+    );
+    if (senderIsSelf) return;
+
+    const perChatMode = bridge.store.getChatAiMode(jid);
+    const aiActive = isChatAiAutoReplyActive(jid);
     if (isSelf) {
-      if (mode === 'ai') {
+      if (perChatMode === 'ai') {
         aiService.recordActivity({ status: 'skipped', jid, detail: 'Self-chat is never auto-replied.' });
         bridge.store.bumpRevision();
       }
       return;
     }
-    if (mode !== 'ai') return;
+    if (!aiActive) {
+      if (isGroup && !aiService.settings.groupReplyEnabled && aiService.settings.globalEnabled && !aiService.settings.alwaysReplyAll && perChatMode === 'ai') {
+        aiService.recordActivity({ status: 'skipped', jid, detail: 'Group AI reply is disabled in AI Settings.' });
+        bridge.store.bumpRevision();
+      }
+      return;
+    }
     if (rawType && rawType !== 'notify') {
       aiService.recordActivity({ status: 'skipped', jid, detail: `Ignored non-realtime event (${rawType}).` });
       bridge.store.bumpRevision();
       return;
     }
-    if (record.type !== 'text' || !record.text || !record.text.trim()) {
-      aiService.recordActivity({ status: 'skipped', jid, detail: `Ignored non-text message (${record.type}).` });
+    const hasText = Boolean(record.text && record.text.trim());
+    const isMediaForwardAllowed = Boolean(
+      aiService.isRecordMediaForwardEnabled(record.type) &&
+      record.media
+    );
+    if (!hasText && !isMediaForwardAllowed) {
+      const reason = ['ptt', 'audio'].includes(record.type)
+        ? 'Incoming WhatsApp voice/audio forwarding is OFF in AI Settings.'
+        : (['image', 'video', 'sticker', 'document'].includes(record.type)
+          ? `Incoming WhatsApp media (${record.type}) forwarding is OFF in AI Settings.`
+          : `Ignored non-text message (${record.type}).`);
+      aiService.recordActivity({ status: 'skipped', jid, detail: reason });
       bridge.store.bumpRevision();
       return;
     }
@@ -321,11 +354,30 @@ const bridge = new WhatsAppBridge({
       jid,
       record,
       getHistory: (targetJid) => bridge.store.loadMessages(targetJid),
+      getMedia: async (targetJid, msgId) => {
+        const media = await bridge.getMedia({ jid: targetJid, id: msgId });
+        if (!media) return null;
+        const maxBytes = 25 * 1024 * 1024;
+        if (media.size && media.size > maxBytes) {
+          const err = new Error('Incoming media exceeds 25 MB AI upload limit.');
+          err.statusCode = 413;
+          throw err;
+        }
+        const buffer = media.buffer
+          ? media.buffer
+          : (media.filePath ? await fs.promises.readFile(media.filePath) : null);
+        if (!buffer || !buffer.length || buffer.length > maxBytes) return null;
+        return {
+          buffer,
+          mimetype: media.mimetype || 'application/octet-stream',
+          fileName: media.fileName || `media-${msgId}.bin`,
+        };
+      },
       getChatContext: (targetJid) => bridge.store.getChatAiContext(targetJid),
       updateChatContext: (targetJid, patch) => bridge.store.updateChatAiStudioState(targetJid, patch),
       updateMetaAiContext: (targetJid, patch) => bridge.store.updateChatMetaAiState(targetJid, patch),
       ensureGeminiSessionId: (targetJid) => bridge.store.ensureChatGeminiSessionId(targetJid),
-      isChatEnabled: (targetJid) => bridge.store.getChatAiMode(targetJid) === 'ai',
+      isChatEnabled: (targetJid) => isChatAiAutoReplyActive(targetJid),
       sendReply: async (targetJid, text, quotedId) => {
         await bridge.sendMessage({ to: targetJid, text, quotedId });
       },
@@ -342,7 +394,12 @@ app.disable('x-powered-by');
 if (TRUST_PROXY) {
   app.set('trust proxy', 1);
 }
-app.use(express.json({ limit: '64kb' }));
+const defaultJsonParser = express.json({ limit: '64kb' });
+const aiSettingsJsonParser = express.json({ limit: '50mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/ai/settings' || req.path === '/api/ai/settings/') return next();
+  return defaultJsonParser(req, res, next);
+});
 
 app.use((_req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
@@ -640,8 +697,8 @@ api.post('/chats/mode', (req, res) => {
     return res.status(400).json({ ok: false, error: 'Provide jid and mode ("human" or "ai").' });
   }
   try {
-    const saved = bridge.store.setChatAiMode(jid, mode);
     const pub = aiService.getPublicSettings();
+    const saved = bridge.store.setChatAiMode(jid, mode, { alwaysReplyAll: pub.alwaysReplyAll });
     const resolvedJid = bridge.store.resolveJid(jid);
     if (saved === 'ai' && pub.aiProvider === 'gemini') {
       bridge.store.ensureChatGeminiSessionId(resolvedJid);
@@ -651,8 +708,11 @@ api.post('/chats/mode', (req, res) => {
       data: {
         jid: resolvedJid,
         mode: saved,
+        aiManualHuman: bridge.store.isChatAiPaused(resolvedJid),
         aiProvider: pub.aiProvider,
         globalEnabled: pub.globalEnabled,
+        alwaysReplyAll: pub.alwaysReplyAll,
+        groupReplyEnabled: pub.groupReplyEnabled,
         hasGeminiKey: pub.hasGeminiKey,
         hasActiveProviderConfig: pub.hasActiveProviderConfig,
         aiContext: bridge.store.getMessages(resolvedJid, { limit: 1 }).chat.aiContext,
@@ -753,9 +813,17 @@ api.get('/ai/settings', (_req, res) => {
   res.json({ ok: true, data: aiService.getPublicSettings() });
 });
 
-api.post('/ai/settings', async (req, res) => {
+api.post('/ai/settings', aiSettingsJsonParser, async (req, res) => {
   try {
+    const prevAlwaysReplyAll = Boolean(aiService.settings.alwaysReplyAll);
+    const prevGroupReplyEnabled = Boolean(aiService.settings.groupReplyEnabled);
     const updated = await aiService.updateSettings(req.body || {});
+    if (!prevAlwaysReplyAll && updated.alwaysReplyAll) {
+      bridge.store.clearAllAiManualHuman();
+    }
+    if (prevAlwaysReplyAll !== updated.alwaysReplyAll || prevGroupReplyEnabled !== updated.groupReplyEnabled) {
+      bridge.store.bumpRevision();
+    }
     res.json({ ok: true, data: updated });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message || 'Could not save AI settings.' });
@@ -814,9 +882,12 @@ app.use((err, req, res, _next) => {
   if (err?.type === 'entity.too.large') {
     const reqUrl = String(req?.originalUrl || req?.path || '');
     const isMediaUpload = reqUrl.startsWith('/api/messages/send-media');
+    const isAiSettings = reqUrl.startsWith('/api/ai/settings');
     return res.status(413).json({
       ok: false,
-      error: isMediaUpload ? 'File exceeds 25 MB limit' : 'Request body is too large (max 64 KB).',
+      error: isMediaUpload
+        ? 'File exceeds 25 MB limit'
+        : (isAiSettings ? 'AI settings payload exceeds 50 MB limit.' : 'Request body is too large (max 64 KB).'),
     });
   }
   if (err?.type === 'entity.parse.failed') {
